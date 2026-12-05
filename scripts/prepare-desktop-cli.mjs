@@ -21,11 +21,13 @@ export function desktopCliPlan({
       : [target];
   const extension = target.includes("windows") ? ".exe" : "";
   const profile = debug ? "debug" : "release";
+  const buildDirectory = join(targetDirectory, "desktop-cli");
   const sources = targets.map((triple) =>
-    join(targetDirectory, triple, profile, `rkdevtool-cli${extension}`),
+    join(buildDirectory, triple, profile, `rkdevtool-cli${extension}`),
   );
   return {
     targets,
+    buildDirectory,
     sources,
     sidecars: targets.map((triple, index) => ({
       source: sources[index],
@@ -49,13 +51,18 @@ export function stageDesktopCli(plan, run) {
   }
 }
 
-export function prepareDesktopCli({ target, debug = false } = {}) {
-  const run = (program, args, options = {}) =>
-    execFileSync(program, args, {
-      cwd: root,
-      stdio: "inherit",
-      ...options,
-    });
+function runCommand(program, args, options = {}) {
+  return execFileSync(program, args, {
+    cwd: root,
+    stdio: "inherit",
+    ...options,
+  });
+}
+
+export function prepareDesktopCli(
+  { target, debug = false, binariesDirectory } = {},
+  run = runCommand,
+) {
   if (!target) {
     const version = run("rustc", ["-vV"], { encoding: "utf8", stdio: "pipe" });
     target = version.match(/^host: (.+)$/m)?.[1].trim();
@@ -67,13 +74,20 @@ export function prepareDesktopCli({ target, debug = false } = {}) {
       maxBuffer: 8 * 1024 * 1024,
     }),
   );
-  const plan = desktopCliPlan({ target, targetDirectory: metadata.target_directory, debug });
+  const plan = desktopCliPlan({
+    target,
+    targetDirectory: metadata.target_directory,
+    debug,
+    binariesDirectory,
+  });
   for (const triple of plan.targets) {
     run("cargo", [
       "build",
       "--locked",
       "-p",
       "rkdevtool-cli",
+      "--target-dir",
+      plan.buildDirectory,
       "--target",
       triple,
       ...(debug ? [] : ["--release"]),
