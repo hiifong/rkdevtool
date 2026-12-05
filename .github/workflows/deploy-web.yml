@@ -24,9 +24,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          token: ${{ secrets.CHECKOUT_TOKEN }}
+          fetch-depth: 0
+          submodules: true
           persist-credentials: false
-      - name: Fetch portable USB protocol sources
-        run: git submodule update --init --recursive vendor/rockchiprs
       - uses: actions/setup-node@v6
         with:
           node-version: "22"

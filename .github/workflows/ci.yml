@@ -4,6 +4,9 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      CHECKOUT_TOKEN:
+        required: true
 
 permissions:
   contents: read
@@ -22,8 +25,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
-      - name: Fetch portable USB protocol sources
-        run: git submodule update --init --recursive vendor/rockchiprs
+        with:
+          token: ${{ secrets.CHECKOUT_TOKEN }}
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -40,8 +46,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Fetch portable USB protocol sources
-        run: git submodule update --init --recursive vendor/rockchiprs
+        with:
+          token: ${{ secrets.CHECKOUT_TOKEN }}
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -94,8 +103,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Fetch portable USB protocol sources
-        run: git submodule update --init --recursive vendor/rockchiprs
+        with:
+          token: ${{ secrets.CHECKOUT_TOKEN }}
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -108,8 +120,7 @@ jobs:
       - name: Build shared desktop frontend
         run: npm run build:desktop
       - name: Check and test thin Tauri adapter
-        # Normal flashing and adapter tests do not require the optional tool
-        # submodule or its signing/private-repository credentials.
+        # Adapter tests exercise the Rust backend without compatibility binaries.
         env:
           TAURI_CONFIG: '{"bundle":{"resources":[]}}'
         run: |

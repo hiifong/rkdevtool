@@ -51,9 +51,13 @@ Publishing a branch does not create or reconfigure a hosting service. If GitHub
 Pages is used, choose its deployment source separately; pushes made with the
 workflow's `GITHUB_TOKEN` do not trigger another GitHub Actions workflow.
 
-The build job has read-only repository permission. Only the deployment job uses
-`contents: write` to update the artifact branch; no additional deployment token
-is required for this repository.
+The build job has read-only repository permission. Its checkout uses the
+repository's `CHECKOUT_TOKEN` secret to fetch the source and both submodules;
+that token must have read access to all three repositories. Submodules are
+fetched by `actions/checkout`, and its credentials are removed before build
+commands run. Only the deployment job uses `contents: write` and the default
+`GITHUB_TOKEN` to update the artifact branch; no additional deployment token
+is required.
 
 ## Device and file access
 
