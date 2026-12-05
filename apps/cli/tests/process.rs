@@ -6,7 +6,11 @@ use rkdevtool_formats::rkaf::{RkafHeader, UPDATE_HEADER_SIZE};
 use serde_json::Value;
 
 fn run(arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rkdevtool-cli"))
+    run_binary(Path::new(env!("CARGO_BIN_EXE_rkdevtool-cli")), arguments)
+}
+
+fn run_binary(binary: &Path, arguments: &[&str]) -> Output {
+    Command::new(binary)
         .args(arguments)
         .env("NO_COLOR", "1")
         .output()
@@ -172,17 +176,33 @@ fn help_has_visible_aliases_and_version_uses_workspace_version() {
 
 #[test]
 fn alias_help_keeps_canonical_command_usage() {
-    for (alias, canonical) in [("uf", "upgrade"), ("ppt", "partition-list")] {
-        let output = run(&[alias, "--help"]);
-        assert!(output.status.success());
-        assert!(output.stderr.is_empty());
-        let help = String::from_utf8(output.stdout).unwrap();
-        assert!(help.contains(&format!("Usage: rkdevtool-cli {canonical}")));
-        assert!(!help.contains('\u{1b}'));
-    }
+    assert_canonical_alias_help(Path::new(env!("CARGO_BIN_EXE_rkdevtool-cli")));
     let output = run(&["help"]);
     assert!(output.status.success());
     assert!(String::from_utf8(output.stdout)
         .unwrap()
         .contains("upgrade (uf)"));
+}
+
+#[test]
+fn alias_help_preserves_canonical_commands_with_an_exe_suffix() {
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("rkdevtool-cli.exe");
+    fs::copy(env!("CARGO_BIN_EXE_rkdevtool-cli"), &executable).unwrap();
+    assert_canonical_alias_help(&executable);
+}
+
+fn assert_canonical_alias_help(binary: &Path) {
+    let executable_name = binary.file_name().unwrap().to_string_lossy();
+    for (alias, canonical) in [("uf", "upgrade"), ("ppt", "partition-list")] {
+        let output = run_binary(binary, &[alias, "--help"]);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            help.contains(&format!("Usage: {executable_name} {canonical}")),
+            "Alias {alias} did not show the canonical command {canonical}:\n{help}"
+        );
+        assert!(!help.contains('\u{1b}'));
+    }
 }
