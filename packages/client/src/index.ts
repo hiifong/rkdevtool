@@ -83,6 +83,11 @@ export interface UpdateInfo {
   version: string;
   body?: string;
 }
+export interface UpdateProgress {
+  stage: "downloading" | "installing";
+  downloaded: number;
+  total: number;
+}
 export type Unsubscribe = () => void;
 
 /** Presentation contract shared by the desktop and browser entry points. */
@@ -117,7 +122,8 @@ export interface PlatformServices {
   ask(text: string, options?: DialogOptions): Promise<boolean>;
   join(parent: string, child: string): Promise<string>;
   checkUpdate(): Promise<UpdateInfo | null>;
-  installUpdate(progress: (downloaded: number, total: number) => void): Promise<void>;
+  installUpdate(progress: (progress: UpdateProgress) => void): Promise<void>;
+  closeUpdate(): Promise<void>;
   relaunch(): Promise<void>;
 }
 let runtime: { client: AppClient; platform: PlatformServices } | undefined;

@@ -93,6 +93,7 @@ export function createBrowserPlatform(
     join: async () => unsupported(),
     checkUpdate: async () => null,
     installUpdate: async () => unsupported(),
+    closeUpdate: async () => {},
     relaunch: async () => unsupported(),
   };
 }

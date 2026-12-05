@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { getClient, getPlatform } from "@rkdevtool/client";
 import type { PageId } from "../../types/app";
 import type { Locale } from "../../types/locale";
 import { GITHUB_REPO_URL } from "../../constants/app";
 import { useAppUpdater } from "../../composables/useAppUpdater";
 import { useI18n } from "../../i18n";
+import UpdateDialog from "../ui/UpdateDialog.vue";
+import packageJson from "../../../package.json";
 
 defineProps<{
   activePage: PageId;
@@ -14,8 +16,25 @@ defineProps<{
 const emit = defineEmits<{ navigate: [page: PageId] }>();
 
 const { locale, setLocale, t } = useI18n();
-const { checking, updating, progressText, checkForUpdates } = useAppUpdater();
-const appVersion = ref("");
+const { checking, updating, progressText, updatePrompt, respondToUpdate, checkForUpdates } =
+  useAppUpdater();
+const appVersion = ref(`v${packageJson.version}`);
+const updateButton = ref<HTMLButtonElement | null>(null);
+let restoreUpdateFocus = false;
+
+watch(
+  [updatePrompt, checking, updating],
+  ([prompt, isChecking, isUpdating], [previousPrompt]) => {
+    if (!prompt && previousPrompt) restoreUpdateFocus = true;
+    // Closing the native update handle can outlast the dialog's unmount. Wait
+    // until the button is enabled and Vue has updated it before restoring focus.
+    if (restoreUpdateFocus && !prompt && !isChecking && !isUpdating) {
+      restoreUpdateFocus = false;
+      updateButton.value?.focus();
+    }
+  },
+  { flush: "post" },
+);
 
 const navItems = computed(() => [
   { id: "download" as const, label: t("nav.download") },
@@ -46,7 +65,7 @@ onMounted(async () => {
     const version = await getPlatform().version();
     appVersion.value = `v${version}`;
   } catch {
-    // 浏览器预览等非 Tauri 环境沿用 package.json 版本
+    // Keep the shared package version if the host version is unavailable.
   }
 
   await checkForUpdates({ silent: true });
@@ -118,6 +137,7 @@ onMounted(async () => {
       </div>
       <div class="sidebar__version">{{ appVersion }}</div>
       <button
+        ref="updateButton"
         type="button"
         class="sidebar__update"
         v-if="getClient().capabilities.appUpdates"
@@ -137,6 +157,14 @@ onMounted(async () => {
       </a>
     </div>
   </aside>
+  <UpdateDialog
+    v-if="updatePrompt"
+    :version="updatePrompt.version"
+    :notes="updatePrompt.notes"
+    :return-focus="updateButton"
+    @confirm="respondToUpdate(true)"
+    @cancel="respondToUpdate(false)"
+  />
 </template>
 
 <style scoped>

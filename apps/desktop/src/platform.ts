@@ -8,6 +8,11 @@ import type { PlatformServices } from "@rkdevtool/client";
 
 export function createDesktopPlatform(): PlatformServices {
   let update: Update | null = null;
+  async function closeUpdate() {
+    const current = update;
+    update = null;
+    await current?.close();
+  }
   return {
     version: () => getVersion(),
     openUrl: (url) => openUrl(url),
@@ -26,19 +31,26 @@ export function createDesktopPlatform(): PlatformServices {
     ask: (text, options) => ask(text, options as Parameters<typeof ask>[1]),
     join: (parent, child) => join(parent, child),
     checkUpdate: async () => {
+      await closeUpdate();
       update = await check();
       return update ? { version: update.version, body: update.body } : null;
     },
     installUpdate: async (progress) => {
-      if (!update) throw new Error("No update selected");
+      const current = update;
+      if (!current) throw new Error("No update selected");
       let downloaded = 0;
       let total = 0;
-      await update.downloadAndInstall((event) => {
+      await current.downloadAndInstall((event) => {
         if (event.event === "Started") total = event.data.contentLength ?? 0;
         if (event.event === "Progress") downloaded += event.data.chunkLength;
-        progress(downloaded, total);
+        progress({
+          stage: event.event === "Finished" ? "installing" : "downloading",
+          downloaded,
+          total,
+        });
       });
     },
+    closeUpdate,
     relaunch: () => relaunch(),
   };
 }
