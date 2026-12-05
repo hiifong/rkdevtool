@@ -1,0 +1,98 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+export const bundleConfig = join(root, "apps/desktop/src-tauri/tauri.bundle.conf.json");
+
+export function desktopCliPlan({ target, targetDirectory, debug = false }) {
+  if (!target || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(target)) {
+    throw new Error("A valid Rust target triple is required");
+  }
+  const targets =
+    target === "universal-apple-darwin"
+      ? ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+      : [target];
+  const extension = target.includes("windows") ? ".exe" : "";
+  const profile = debug ? "debug" : "release";
+  return {
+    targets,
+    sources: targets.map((triple) =>
+      join(targetDirectory, triple, profile, `rkdevtool-cli${extension}`),
+    ),
+    destination: join(
+      root,
+      "apps/desktop/src-tauri/binaries",
+      `rkdevtool-cli-${target}${extension}`,
+    ),
+  };
+}
+
+export function prepareDesktopCli({ target, debug = false } = {}) {
+  const run = (program, args, options = {}) =>
+    execFileSync(program, args, {
+      cwd: root,
+      stdio: "inherit",
+      ...options,
+    });
+  if (!target) {
+    const version = run("rustc", ["-vV"], { encoding: "utf8", stdio: "pipe" });
+    target = version.match(/^host: (.+)$/m)?.[1].trim();
+  }
+  const metadata = JSON.parse(
+    run("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {
+      encoding: "utf8",
+      stdio: "pipe",
+      maxBuffer: 8 * 1024 * 1024,
+    }),
+  );
+  const plan = desktopCliPlan({ target, targetDirectory: metadata.target_directory, debug });
+  for (const triple of plan.targets) {
+    run("cargo", [
+      "build",
+      "--locked",
+      "-p",
+      "rkdevtool-cli",
+      "--target",
+      triple,
+      ...(debug ? [] : ["--release"]),
+    ]);
+  }
+  mkdirSync(dirname(plan.destination), { recursive: true });
+  if (plan.sources.length === 1) {
+    copyFileSync(plan.sources[0], plan.destination);
+  } else {
+    run("lipo", ["-create", ...plan.sources, "-output", plan.destination]);
+  }
+  if (process.platform !== "win32") chmodSync(plan.destination, 0o755);
+  console.log(`Desktop CLI prepared: ${plan.destination}`);
+  return plan;
+}
+
+export function buildOptions(args) {
+  let target;
+  let debug = false;
+  for (let index = 0; index < args.length && args[index] !== "--"; index++) {
+    const arg = args[index];
+    if (arg === "--target" || arg === "-t") {
+      target = args[++index];
+      if (!target || target.startsWith("-")) throw new Error("--target requires a target triple");
+    } else if (arg.startsWith("--target=")) {
+      target = arg.slice("--target=".length);
+      if (!target) throw new Error("--target requires a target triple");
+    } else if (arg === "--debug" || arg === "-d") {
+      debug = true;
+    }
+  }
+  return { target, debug };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    prepareDesktopCli(buildOptions(process.argv.slice(2)));
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}

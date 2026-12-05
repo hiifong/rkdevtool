@@ -1,0 +1,1126 @@
+use super::*;
+use futures::executor::block_on;
+use rkdevtool_formats::rkaf::{RkafHeader, UPDATE_HEADER_SIZE};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, PartialEq, Eq)]
+enum LoaderStep {
+    Transfer(u16),
+    Sleep,
+    Reconnect,
+    FlashInfo,
+    Event(String),
+}
+
+#[derive(Default)]
+struct LoaderTrace {
+    steps: Vec<LoaderStep>,
+    events: Vec<OperationEvent>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RawOperation {
+    Erase,
+    Write,
+    Read,
+}
+
+struct MockDevice {
+    sectors: u32,
+    block: u16,
+    storage: StorageIndex,
+    data: Vec<u8>,
+    writes: Vec<(u32, usize)>,
+    raw_pages: BTreeMap<u32, Vec<u8>>,
+    raw_writes: Vec<(u32, usize)>,
+    erased_blocks: Vec<u32>,
+    bad_blocks: HashSet<u32>,
+    raw_failure: Option<(RawOperation, u32, Error)>,
+    controls: Vec<u16>,
+    resets: usize,
+    reconnects: usize,
+    short_write: bool,
+    short_read: bool,
+    corrupt_readback: bool,
+    cancel_on_write: Option<CancellationToken>,
+    fail_control_area: Option<u16>,
+    fail_reconnect: bool,
+    loader_trace: Option<Arc<Mutex<LoaderTrace>>>,
+}
+
+impl MockDevice {
+    fn new() -> Self {
+        Self {
+            sectors: 16384,
+            block: 256,
+            storage: StorageIndex::Emmc,
+            data: vec![0; 16384 * 512],
+            writes: Vec::new(),
+            raw_pages: BTreeMap::new(),
+            raw_writes: Vec::new(),
+            erased_blocks: Vec::new(),
+            bad_blocks: HashSet::new(),
+            raw_failure: None,
+            controls: Vec::new(),
+            resets: 0,
+            reconnects: 0,
+            short_write: false,
+            short_read: false,
+            corrupt_readback: false,
+            cancel_on_write: None,
+            fail_control_area: None,
+            fail_reconnect: false,
+            loader_trace: None,
+        }
+    }
+    fn mutations(&self) -> usize {
+        self.writes.len()
+            + self.raw_writes.len()
+            + self.erased_blocks.len()
+            + self.controls.len()
+            + self.resets
+    }
+    fn trace_loader(&self, step: LoaderStep) {
+        if let Some(trace) = &self.loader_trace {
+            trace.lock().unwrap().steps.push(step);
+        }
+    }
+    fn raw_error(&self, operation: RawOperation, block: u32) -> Option<Error> {
+        self.raw_failure
+            .as_ref()
+            .filter(|(failed_operation, first_block, _)| {
+                operation == *failed_operation && block >= *first_block
+            })
+            .map(|(_, _, error)| error.clone())
+    }
+}
+
+#[async_trait::async_trait]
+impl DeviceIo for MockDevice {
+    async fn test_unit_ready(&mut self) -> Result<()> {
+        Ok(())
+    }
+    async fn chip_info(&mut self) -> Result<ChipInfo> {
+        Ok(ChipInfo::from_bytes([0; 16]))
+    }
+    async fn flash_id(&mut self) -> Result<FlashId> {
+        Ok(FlashId::from_bytes(*b"EMMC "))
+    }
+    async fn flash_info(&mut self) -> Result<FlashInfo> {
+        self.trace_loader(LoaderStep::FlashInfo);
+        let mut raw = [0; 11];
+        raw[..4].copy_from_slice(&self.sectors.to_le_bytes());
+        raw[4..6].copy_from_slice(&self.block.to_le_bytes());
+        Ok(FlashInfo::from_bytes(raw))
+    }
+    async fn capability(&mut self) -> Result<Capability> {
+        Ok(Capability::from_bytes([1, 1, 0, 0, 0, 0, 0, 0]))
+    }
+    async fn storage(&mut self) -> Result<StorageIndex> {
+        Ok(self.storage)
+    }
+    async fn switch_storage(&mut self, storage: StorageIndex) -> Result<()> {
+        self.storage = storage;
+        Ok(())
+    }
+    async fn read_lba(&mut self, start: u32, data: &mut [u8]) -> Result<u32> {
+        let offset = start as usize * 512;
+        let bytes = self
+            .data
+            .get(offset..offset + data.len())
+            .ok_or_else(|| Error::transport("Mock read outside storage"))?;
+        data.copy_from_slice(bytes);
+        if self.corrupt_readback && !self.writes.is_empty() {
+            data[0] ^= 1;
+        }
+        Ok(if self.short_read {
+            data.len().saturating_sub(1)
+        } else {
+            data.len()
+        } as u32)
+    }
+    async fn write_lba(&mut self, start: u32, data: &[u8]) -> Result<u32> {
+        let offset = start as usize * 512;
+        self.data
+            .get_mut(offset..offset + data.len())
+            .ok_or_else(|| Error::transport("Mock write outside storage"))?
+            .copy_from_slice(data);
+        self.writes.push((start, data.len()));
+        if let Some(token) = &self.cancel_on_write {
+            token.cancel();
+        }
+        Ok(if self.short_write {
+            data.len() - 1
+        } else {
+            data.len()
+        } as u32)
+    }
+    async fn erase_lba(&mut self, start: u32, count: u16) -> Result<()> {
+        self.erased_blocks.push(start);
+        self.data[start as usize * 512..(start as usize + count as usize) * 512].fill(0xff);
+        Ok(())
+    }
+    async fn erase_force(&mut self, start: u32, _count: u16) -> Result<()> {
+        self.erased_blocks.push(start);
+        Ok(())
+    }
+    async fn write_maskrom_area(&mut self, area: u16, _data: &[u8]) -> Result<()> {
+        self.controls.push(area);
+        self.trace_loader(LoaderStep::Transfer(area));
+        if self.fail_control_area == Some(area) {
+            Err(Error::transport("Mock RAM transfer failed"))
+        } else {
+            Ok(())
+        }
+    }
+    async fn erase_block(
+        &mut self,
+        _chip: u8,
+        start: u32,
+        _count: u16,
+        _force: bool,
+    ) -> Result<()> {
+        self.erased_blocks.push(start);
+        if let Some(error) = self.raw_error(RawOperation::Erase, start) {
+            return Err(error);
+        }
+        if self.bad_blocks.contains(&start) {
+            Err(Error::transport("Mock bad block"))
+        } else {
+            Ok(())
+        }
+    }
+    async fn read_sector(&mut self, _chip: u8, start: u32, data: &mut [u8]) -> Result<u32> {
+        if let Some(error) = self.raw_error(RawOperation::Read, start / u32::from(self.block)) {
+            return Err(error);
+        }
+        let bytes = self
+            .raw_pages
+            .get(&start)
+            .ok_or_else(|| Error::transport("Unwritten raw NAND page"))?;
+        data.copy_from_slice(bytes);
+        Ok(if self.short_read {
+            data.len() - 1
+        } else {
+            data.len()
+        } as u32)
+    }
+    async fn write_sector(&mut self, _chip: u8, start: u32, data: &[u8]) -> Result<u32> {
+        if let Some(error) = self.raw_error(RawOperation::Write, start / u32::from(self.block)) {
+            return Err(error);
+        }
+        self.raw_pages.insert(start, data.to_vec());
+        self.raw_writes.push((start, data.len()));
+        Ok(if self.short_write {
+            data.len() - 1
+        } else {
+            data.len()
+        } as u32)
+    }
+    async fn reset_device(&mut self, _opcode: ResetOpcode) -> Result<()> {
+        self.resets += 1;
+        Ok(())
+    }
+    async fn reconnect(&mut self) -> Result<()> {
+        self.reconnects += 1;
+        self.trace_loader(LoaderStep::Reconnect);
+        if self.fail_reconnect {
+            Err(Error::transport("Mock reconnect failed"))
+        } else {
+            Ok(())
+        }
+    }
+    async fn sleep(&mut self, _duration: Duration) -> Result<()> {
+        self.trace_loader(LoaderStep::Sleep);
+        Ok(())
+    }
+}
+
+fn request(verify: bool, reboot: bool) -> WriteImageRequest {
+    WriteImageRequest {
+        name: "boot".into(),
+        target: WriteTarget::Lba { start_sector: 128 },
+        verify,
+        reboot,
+    }
+}
+
+fn sparse(total_blocks: u32, chunks: &[(u16, u32, Vec<u8>)]) -> MemorySource {
+    let mut bytes = vec![0; 28];
+    bytes[..4].copy_from_slice(&0xed26_ff3au32.to_le_bytes());
+    bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+    bytes[8..10].copy_from_slice(&28u16.to_le_bytes());
+    bytes[10..12].copy_from_slice(&12u16.to_le_bytes());
+    bytes[12..16].copy_from_slice(&512u32.to_le_bytes());
+    bytes[16..20].copy_from_slice(&total_blocks.to_le_bytes());
+    bytes[20..24].copy_from_slice(&(chunks.len() as u32).to_le_bytes());
+    for (kind, blocks, payload) in chunks {
+        bytes.extend_from_slice(&kind.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&blocks.to_le_bytes());
+        bytes.extend_from_slice(&(12 + payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(payload);
+    }
+    MemorySource(bytes)
+}
+
+fn package(entries: &[(&str, u32, Vec<u8>)]) -> MemorySource {
+    let mut header = RkafHeader::default();
+    header.num_parts = entries.len() as u32;
+    let mut bytes = vec![0; UPDATE_HEADER_SIZE];
+    for (index, (name, start, payload)) in entries.iter().enumerate() {
+        let part = &mut header.parts[index];
+        part.name[..name.len()].copy_from_slice(name.as_bytes());
+        part.full_path[..name.len()].copy_from_slice(name.as_bytes());
+        part.part_offset = bytes.len() as u32;
+        part.part_byte_count = payload.len() as u32;
+        part.padded_size = payload.len().div_ceil(2048) as u32;
+        part.flash_offset = *start;
+        bytes.extend_from_slice(payload);
+        bytes.resize(bytes.len().next_multiple_of(2048), 0);
+    }
+    header.length = bytes.len() as u32;
+    bytes[..UPDATE_HEADER_SIZE].copy_from_slice(&header.encode().unwrap());
+    bytes.extend_from_slice(&[0; 4]);
+    MemorySource(bytes)
+}
+
+fn loader() -> MemorySource {
+    let mut bytes = vec![0; 224];
+    bytes[..4].copy_from_slice(b"BOOT");
+    bytes[4..6].copy_from_slice(&102u16.to_le_bytes());
+    for (index, table) in [25, 31].into_iter().enumerate() {
+        let offset = 102 + index * 57;
+        bytes[table] = 1;
+        bytes[table + 1..table + 5].copy_from_slice(&(offset as u32).to_le_bytes());
+        bytes[table + 5] = 57;
+        bytes[offset] = 57;
+        bytes[offset + 45..offset + 49].copy_from_slice(&(216 + index as u32 * 4).to_le_bytes());
+        bytes[offset + 49..offset + 53].copy_from_slice(&4u32.to_le_bytes());
+    }
+    MemorySource(bytes)
+}
+
+fn traced_loader_session(
+    mut device: MockDevice,
+) -> (DeviceSession<MockDevice>, Arc<Mutex<LoaderTrace>>) {
+    let trace = Arc::new(Mutex::new(LoaderTrace::default()));
+    device.loader_trace = Some(trace.clone());
+    let event_trace = trace.clone();
+    let session = DeviceSession::new("a", device).with_events(move |event: OperationEvent| {
+        let mut trace = event_trace.lock().unwrap();
+        trace.steps.push(LoaderStep::Event(event.stage.clone()));
+        trace.events.push(event);
+    });
+    (session, trace)
+}
+
+#[test]
+fn raw_writes_pad_only_the_last_sector_and_verify_before_reboot() {
+    block_on(async {
+        let bytes = vec![0xa5; CHUNK + 1];
+        let mut source = MemorySource(bytes.clone());
+        let mut session = DeviceSession::new("board-a", MockDevice::new());
+        let plan = session
+            .prepare_image(&mut source, request(true, true))
+            .await
+            .unwrap();
+        assert_eq!(session.device_mut().mutations(), 0);
+        let result = session.execute_flash(&mut source, plan).await.unwrap();
+        let device = session.device_mut();
+        assert_eq!(device.writes, [(128, CHUNK), (256, 512)]);
+        assert_eq!(&device.data[128 * 512..128 * 512 + bytes.len()], bytes);
+        assert!(device.data[256 * 512 + 1..257 * 512]
+            .iter()
+            .all(|byte| *byte == 0));
+        assert!(result.verified && result.rebooted);
+        assert_eq!(device.resets, 1);
+    });
+}
+
+#[test]
+fn firmware_progress_keeps_each_successful_stage_and_partition_distinct() {
+    block_on(async {
+        let parameter =
+            b"TYPE: GPT\nCMDLINE:mtdparts=rk29xxnand:0x1000@0x2000(uboot),-@0x3000(rootfs:grow)\n"
+                .to_vec();
+        let mut source = package(&[
+            ("parameter", 0, parameter),
+            ("uboot", 0x2000, vec![0x77; 512]),
+            ("rootfs", 0x3000, vec![0x66; CHUNK + 512]),
+        ]);
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        let mut plan = session
+            .prepare_flash(
+                &mut source,
+                FlashOptions {
+                    no_reboot: false,
+                    verify: true,
+                },
+            )
+            .await
+            .unwrap();
+        // A prepared IDBlock exercises persistence progress without coupling this
+        // event-order regression to the Loader container fixture's boot format.
+        plan.idblock = Some(vec![0xaa; 512]);
+        session.execute_flash(&mut source, plan).await.unwrap();
+        assert_eq!(session.device_mut().resets, 1);
+        let trace = trace.lock().unwrap();
+        let events = &trace.events;
+        let end = |stage: &str, target: Option<&str>| {
+            events
+                .iter()
+                .position(|event| {
+                    event.stage == stage
+                        && event.target.as_deref() == target
+                        && event
+                            .total
+                            .is_some_and(|total| total > 0 && event.completed == total)
+                })
+                .unwrap()
+        };
+        let begin = |stage: &str, target: Option<&str>| {
+            events
+                .iter()
+                .position(|event| {
+                    event.stage == stage
+                        && event.target.as_deref() == target
+                        && event.completed == 0
+                })
+                .unwrap()
+        };
+        assert!(begin("write_idblock", None) < end("write_idblock", None));
+        assert!(end("write_idblock", None) < begin("write_gpt", None));
+        assert!(end("write_gpt", None) < begin("write_partition", Some("uboot")));
+        for name in ["uboot", "rootfs"] {
+            assert!(begin("write_partition", Some(name)) < end("write_partition", Some(name)));
+            assert!(begin("verify_partition", Some(name)) < end("verify_partition", Some(name)));
+        }
+        assert!(end("verify_partition", Some("uboot")) < begin("write_partition", Some("rootfs")));
+        assert!(end("verify_partition", Some("rootfs")) < begin("reboot", None));
+        assert!(begin("reboot", None) < end("reboot", None));
+        assert!(end("reboot", None) < end("completed", None));
+    });
+}
+
+#[test]
+fn failed_persistence_table_or_partition_stages_never_report_completion_or_reboot() {
+    block_on(async {
+        for stage in ["write_idblock", "write_gpt", "write_partition"] {
+            let mut device = MockDevice::new();
+            device.short_write = stage == "write_gpt";
+            device.corrupt_readback = stage != "write_gpt";
+            let (mut session, trace) = traced_loader_session(device);
+            if stage == "write_partition" {
+                session
+                    .write_image(&mut MemorySource(vec![0x44; 512]), request(true, true))
+                    .await
+                    .unwrap_err();
+            } else {
+                let mut source = package(&[
+                    (
+                        "parameter",
+                        0,
+                        b"TYPE: GPT\nCMDLINE:mtdparts=rk29xxnand:-@0x2000(rootfs:grow)\n".to_vec(),
+                    ),
+                    ("rootfs", 0x2000, vec![0x44; 512]),
+                ]);
+                let mut plan = session
+                    .prepare_flash(
+                        &mut source,
+                        FlashOptions {
+                            no_reboot: false,
+                            verify: true,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                if stage == "write_idblock" {
+                    plan.idblock = Some(vec![0xaa; 512]);
+                }
+                session.execute_flash(&mut source, plan).await.unwrap_err();
+            }
+            assert_eq!(session.device_mut().resets, 0);
+            let trace = trace.lock().unwrap();
+            assert!(trace
+                .events
+                .iter()
+                .any(|event| event.stage == stage && event.completed == 0));
+            assert!(!trace.events.iter().any(|event| event.stage == stage
+                && event
+                    .total
+                    .is_some_and(|total| total > 0 && event.completed == total)));
+            assert!(!trace
+                .events
+                .iter()
+                .any(|event| ["reboot", "completed"].contains(&event.stage.as_str())));
+            assert!(!trace
+                .events
+                .iter()
+                .any(|event| event.stage == "verify_partition" && event.completed > 0));
+        }
+    });
+}
+
+#[test]
+fn sparse_tail_holes_complete_logical_writes_without_claiming_readback_of_unwritten_bytes() {
+    block_on(async {
+        let mut source = sparse(3, &[(0xcac1, 1, vec![0x55; 512]), (0xcac3, 2, vec![])]);
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        session
+            .write_image(&mut source, request(true, false))
+            .await
+            .unwrap();
+        assert_eq!(session.device_mut().writes.len(), 1);
+        let trace = trace.lock().unwrap();
+        let written = trace
+            .events
+            .iter()
+            .rev()
+            .find(|event| event.stage == "write_partition")
+            .unwrap();
+        assert_eq!((written.completed, written.total), (1536, Some(1536)));
+        let verified = trace
+            .events
+            .iter()
+            .rev()
+            .find(|event| event.stage == "verify_partition")
+            .unwrap();
+        assert_eq!((verified.completed, verified.total), (512, Some(512)));
+    });
+}
+
+#[test]
+fn invalid_last_image_rejects_the_whole_firmware_before_any_write() {
+    block_on(async {
+        let mut source = package(&[
+            ("boot", 128, vec![1; 512]),
+            ("rootfs", 16383, vec![2; 1024]),
+        ]);
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        assert!(session
+            .prepare_flash(&mut source, FlashOptions::default())
+            .await
+            .is_err());
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn real_partition_image_overlaps_are_rejected_before_any_write() {
+    block_on(async {
+        let mut source = package(&[("boot", 128, vec![1; 1024]), ("misc", 129, vec![2; 512])]);
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        assert!(session
+            .prepare_flash(&mut source, FlashOptions::default())
+            .await
+            .unwrap_err()
+            .message
+            .contains("overlap"));
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn sparse_chunks_cannot_exceed_declared_output_or_partition_before_writing() {
+    block_on(async {
+        let mut source = sparse(1, &[(0xcac1, 2, vec![1; 1024])]);
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        let error = session
+            .prepare_image(&mut source, request(false, false))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("declared output"));
+        assert_eq!(session.device_mut().mutations(), 0);
+        let mut truncated = MemorySource(0xed26_ff3au32.to_le_bytes().to_vec());
+        assert!(session
+            .prepare_image(&mut truncated, request(false, false))
+            .await
+            .is_err());
+    });
+}
+
+#[test]
+fn sparse_raw_fill_and_holes_keep_their_logical_offsets() {
+    block_on(async {
+        let mut source = sparse(
+            3,
+            &[
+                (0xcac1, 1, vec![0x55; 512]),
+                (0xcac3, 1, vec![]),
+                (0xcac2, 1, vec![1, 2, 3, 4]),
+            ],
+        );
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        session
+            .write_image(&mut source, request(true, false))
+            .await
+            .unwrap();
+        let device = session.device_mut();
+        assert_eq!(device.writes, [(128, 512), (130, 512)]);
+        assert!(device.data[129 * 512..130 * 512]
+            .iter()
+            .all(|byte| *byte == 0));
+        assert_eq!(
+            &device.data[130 * 512..130 * 512 + 8],
+            &[1, 2, 3, 4, 1, 2, 3, 4]
+        );
+    });
+}
+
+#[test]
+fn changed_source_target_and_storage_invalidate_the_plan_without_writing() {
+    block_on(async {
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        let mut source = MemorySource(vec![1; 512]);
+        let plan = session
+            .prepare_image(&mut source, request(false, false))
+            .await
+            .unwrap();
+        source.0[0] = 2;
+        assert!(session
+            .execute_flash(&mut source, plan.clone())
+            .await
+            .unwrap_err()
+            .message
+            .contains("changed"));
+        source.0[0] = 1;
+        session.device_mut().storage = StorageIndex::Sd0;
+        assert!(session
+            .execute_flash(&mut source, plan.clone())
+            .await
+            .unwrap_err()
+            .message
+            .contains("storage"));
+        assert_eq!(session.device_mut().mutations(), 0);
+        let mut other = DeviceSession::new("b", MockDevice::new());
+        assert!(other
+            .execute_flash(&mut source, plan)
+            .await
+            .unwrap_err()
+            .message
+            .contains("target"));
+        assert_eq!(other.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn storage_aliases_and_erase_geometry_changes_invalidate_the_plan() {
+    block_on(async {
+        for (original, replacement) in [
+            (StorageIndex::SpiNor, StorageIndex::MtdBlkSpiNor),
+            (StorageIndex::SpiNand, StorageIndex::MtdBlkSpiNand),
+        ] {
+            assert_eq!(storage_name(original), storage_name(replacement));
+            let mut device = MockDevice::new();
+            device.storage = original;
+            let mut session = DeviceSession::new("a", device);
+            let mut source = MemorySource(vec![1; 512]);
+            let plan = session
+                .prepare_image(&mut source, request(false, false))
+                .await
+                .unwrap();
+            session.device_mut().storage = replacement;
+            assert!(session
+                .execute_flash(&mut source, plan)
+                .await
+                .unwrap_err()
+                .message
+                .contains("storage"));
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+        for change_capacity in [true, false] {
+            let mut device = MockDevice::new();
+            device.storage = StorageIndex::MtdBlkSpiNand;
+            let mut session = DeviceSession::new("a", device);
+            let mut source = MemorySource(vec![1; 512]);
+            let plan = session
+                .prepare_image(&mut source, request(false, false))
+                .await
+                .unwrap();
+            if change_capacity {
+                session.device_mut().sectors += 1;
+            } else {
+                session.device_mut().block *= 2;
+            }
+            assert!(session
+                .execute_flash(&mut source, plan)
+                .await
+                .unwrap_err()
+                .message
+                .contains("geometry"));
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+    });
+}
+
+#[test]
+fn short_writes_and_failed_readback_never_report_success_or_reboot() {
+    block_on(async {
+        for short in [true, false] {
+            let mut device = MockDevice::new();
+            device.short_write = short;
+            device.corrupt_readback = !short;
+            let mut session = DeviceSession::new("a", device);
+            let mut source = MemorySource(vec![1; 512]);
+            let error = session
+                .write_image(&mut source, request(true, true))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.code,
+                if short {
+                    ErrorCode::Transport
+                } else {
+                    ErrorCode::VerificationFailed
+                }
+            );
+            assert_eq!(session.device_mut().resets, 0);
+        }
+    });
+}
+
+#[test]
+fn cancellation_stops_at_the_next_block_boundary_without_reboot() {
+    block_on(async {
+        let token = CancellationToken::default();
+        let mut device = MockDevice::new();
+        device.cancel_on_write = Some(token.clone());
+        let mut session = DeviceSession::new("a", device).with_cancellation(token);
+        let mut source = MemorySource(vec![1; CHUNK + 512]);
+        let error = session
+            .write_image(&mut source, request(false, true))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Cancelled);
+        assert_eq!(session.device_mut().writes.len(), 1);
+        assert_eq!(session.device_mut().resets, 0);
+    });
+}
+
+#[test]
+fn loader_download_is_ram_only_and_reconnects_the_bound_device() {
+    block_on(async {
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        let mut source = loader();
+        session.download_loader(&mut source).await.unwrap();
+        let device = session.device_mut();
+        assert_eq!(device.controls, [0x471, 0x472]);
+        assert_eq!(device.reconnects, 1);
+        assert_eq!(device.mutations(), device.controls.len());
+
+        let trace = trace.lock().unwrap();
+        assert_eq!(
+            trace.steps,
+            [
+                LoaderStep::Event("download_loader".into()),
+                LoaderStep::Transfer(0x471),
+                LoaderStep::Event("download_loader".into()),
+                LoaderStep::Transfer(0x472),
+                LoaderStep::Event("loader_transferred".into()),
+                LoaderStep::Sleep,
+                LoaderStep::Reconnect,
+                LoaderStep::FlashInfo,
+                LoaderStep::Event("loader_ready".into()),
+            ]
+        );
+        assert_eq!(
+            trace
+                .events
+                .iter()
+                .map(|event| event.sequence)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        let transferred = &trace.events[2];
+        assert_eq!(transferred.target, None);
+        assert_eq!(transferred.completed, 1);
+        assert_eq!(transferred.total, Some(1));
+        assert_eq!(
+            transferred.message,
+            "RAM Loader transfer completed; waiting for USB connection"
+        );
+        assert!(transferred.error.is_none());
+    });
+}
+
+#[test]
+fn failed_ram_transfer_never_reports_loader_transferred_or_reconnects() {
+    block_on(async {
+        for area in [0x471, 0x472] {
+            let mut device = MockDevice::new();
+            device.fail_control_area = Some(area);
+            let (mut session, trace) = traced_loader_session(device);
+            let error = session.download_loader(&mut loader()).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Transport);
+            assert!(error
+                .message
+                .contains(&format!("area 0x{area:03x}, index 0, 4 bytes")));
+            assert!(error.message.ends_with("Mock RAM transfer failed"));
+            let device = session.device_mut();
+            assert_eq!(device.reconnects, 0);
+            assert_eq!(device.mutations(), device.controls.len());
+
+            let trace = trace.lock().unwrap();
+            let mut expected = vec![
+                LoaderStep::Event("download_loader".into()),
+                LoaderStep::Transfer(0x471),
+            ];
+            if area == 0x472 {
+                expected.extend([
+                    LoaderStep::Event("download_loader".into()),
+                    LoaderStep::Transfer(0x472),
+                ]);
+            }
+            assert_eq!(trace.steps, expected);
+            assert!(trace
+                .events
+                .iter()
+                .all(|event| event.stage == "download_loader"));
+        }
+    });
+}
+
+#[test]
+fn reconnect_failure_preserves_transfer_checkpoint_without_reporting_loader_ready() {
+    block_on(async {
+        let mut device = MockDevice::new();
+        device.fail_reconnect = true;
+        let (mut session, trace) = traced_loader_session(device);
+        let error = session.download_loader(&mut loader()).await.unwrap_err();
+        assert_eq!(error.message, "Mock reconnect failed");
+        let device = session.device_mut();
+        assert_eq!(device.controls, [0x471, 0x472]);
+        assert_eq!(device.reconnects, 1);
+        assert_eq!(device.mutations(), device.controls.len());
+
+        let trace = trace.lock().unwrap();
+        assert_eq!(
+            trace.steps,
+            [
+                LoaderStep::Event("download_loader".into()),
+                LoaderStep::Transfer(0x471),
+                LoaderStep::Event("download_loader".into()),
+                LoaderStep::Transfer(0x472),
+                LoaderStep::Event("loader_transferred".into()),
+                LoaderStep::Sleep,
+                LoaderStep::Reconnect,
+            ]
+        );
+        assert_eq!(trace.events.len(), 3);
+        assert_eq!(trace.events[2].sequence, 3);
+        assert_eq!(trace.events[2].stage, "loader_transferred");
+    });
+}
+
+#[test]
+fn malformed_later_loader_entry_is_rejected_before_any_control_transfer() {
+    block_on(async {
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        let mut source = loader();
+        source.0[159 + 49..159 + 53].copy_from_slice(&999u32.to_le_bytes());
+        assert!(session.download_loader(&mut source).await.is_err());
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn loader_validation_can_reject_a_late_entry_before_a_host_changes_device_mode() {
+    let mut source = loader();
+    validate_loader(&source.0).unwrap();
+    source.0[159 + 49..159 + 53].copy_from_slice(&999u32.to_le_bytes());
+    let error = validate_loader(&source.0).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(error.message, "Loader entry data is truncated");
+    assert!(validate_loader(&source.0[..40])
+        .unwrap_err()
+        .message
+        .contains("header"));
+}
+
+#[test]
+fn maskrom_transition_and_final_reset_have_distinct_progress_stages_in_one_session() {
+    block_on(async {
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        session.reset(ResetOpcode::Maskrom).await.unwrap();
+        session.reset(ResetOpcode::Reset).await.unwrap();
+        assert_eq!(session.device_mut().resets, 2);
+        assert_eq!(session.device_mut().mutations(), 2);
+        let trace = trace.lock().unwrap();
+        let stages: Vec<_> = trace
+            .events
+            .iter()
+            .map(|event| (event.stage.as_str(), event.completed, event.total))
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                ("enter_maskrom", 0, Some(1)),
+                ("enter_maskrom", 1, Some(1)),
+                ("reboot", 0, Some(1)),
+                ("reboot", 1, Some(1)),
+            ]
+        );
+        assert!(trace.events.iter().all(|event| event.target.is_none()));
+    });
+}
+
+#[test]
+fn gpt_grow_image_cannot_overwrite_the_backup_table() {
+    block_on(async {
+        let parameter = b"TYPE: GPT\nCMDLINE:mtdparts=rk29xxnand:-@0x2800(rootfs:grow)\n".to_vec();
+        let oversized = vec![0; (16384 - 0x2800) * 512];
+        let mut source = package(&[("parameter", 0, parameter), ("rootfs", 0x2800, oversized)]);
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        assert!(session
+            .prepare_flash(&mut source, FlashOptions::default())
+            .await
+            .unwrap_err()
+            .message
+            .contains("partition"));
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn rk3506_gpt_layout_preserves_uboot_over_the_optional_parameter_copy() {
+    block_on(async {
+        let parameter =
+            b"TYPE: GPT\nCMDLINE:mtdparts=rk29xxnand:0x2000@0x2000(uboot),-@0x4000(rootfs:grow)\n"
+                .to_vec();
+        let mut device = MockDevice::new();
+        device.sectors = 32768;
+        device.data.resize(32768 * 512, 0);
+        let mut source = package(&[
+            ("parameter", 0, parameter),
+            ("uboot", 0x2000, vec![0x77; 512]),
+            ("rootfs", 0x4000, vec![0x66; 512]),
+        ]);
+        let mut session = DeviceSession::new("rk3506", device);
+        let plan = session
+            .prepare_flash(
+                &mut source,
+                FlashOptions {
+                    no_reboot: true,
+                    verify: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(plan.summary.images.len(), 2);
+        assert_eq!(plan.summary.warnings.len(), 1);
+        assert!(plan.summary.warnings[0].contains("overlaps partition uboot"));
+        session.execute_flash(&mut source, plan).await.unwrap();
+        assert_eq!(
+            &session.device_mut().data[0x2000 * 512..0x2001 * 512],
+            &[0x77; 512]
+        );
+        assert_eq!(&session.device_mut().data[512..520], b"EFI PART");
+    });
+}
+
+#[test]
+fn ubi_erase_respects_unpacked_partitions_and_explicit_grow_bounds() {
+    block_on(async {
+        let parameter=b"CMDLINE:mtdparts=rk29xxnand:-@0x3000(custom-volume:grow),0x100@0x3100(unpacked),-@0x3200(tail:grow)\n".to_vec();
+        let mut ubi = vec![0; 512];
+        ubi[..4].copy_from_slice(b"UBI#");
+        let mut source = package(&[
+            ("parameter", 0, parameter),
+            ("custom-volume", 0x3000, ubi.clone()),
+            ("tail", 0x3200, ubi),
+        ]);
+        let mut device = MockDevice::new();
+        device.storage = StorageIndex::MtdBlkSpiNand;
+        let mut session = DeviceSession::new("a", device);
+        let plan = session
+            .prepare_flash(&mut source, FlashOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            plan.images
+                .iter()
+                .find(|image| image.summary.name == "custom-volume")
+                .unwrap()
+                .erase,
+            Some((48, 1))
+        );
+        assert_eq!(
+            plan.images
+                .iter()
+                .find(|image| image.summary.name == "tail")
+                .unwrap()
+                .erase,
+            Some((50, 14))
+        );
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn partial_ubi_package_without_a_safe_end_does_not_guess_an_erase_range() {
+    block_on(async {
+        let mut ubi = vec![0; 512];
+        ubi[..4].copy_from_slice(b"UBI#");
+        let mut source = package(&[("custom-volume", 0x3000, ubi)]);
+        let mut device = MockDevice::new();
+        device.storage = StorageIndex::MtdBlkSpiNand;
+        let mut session = DeviceSession::new("a", device);
+        let plan = session
+            .prepare_flash(&mut source, FlashOptions::default())
+            .await
+            .unwrap();
+        assert!(plan.images[0].erase.is_none());
+    });
+}
+
+#[test]
+fn raw_nand_loader_uses_verified_raw_copies_and_skips_bad_blocks() {
+    block_on(async {
+        let mut device = MockDevice::new();
+        device.storage = StorageIndex::SpiNand;
+        device.bad_blocks.insert(0);
+        let mut session = DeviceSession::new("a", device);
+        session
+            .write_idblock(&vec![0xaa; 128 * 512], true, 256, 16384)
+            .await
+            .unwrap();
+        let device = session.device_mut();
+        assert_eq!(device.erased_blocks, [0, 1, 2, 3, 4, 5]);
+        assert!(device.writes.is_empty());
+        assert_eq!(device.raw_writes.len(), 5 * 8);
+        assert!(device
+            .raw_writes
+            .iter()
+            .all(|(start, len)| *start + (*len / 528) as u32 <= 0x800));
+    });
+}
+
+#[test]
+fn exhausted_nand_idblock_candidates_retain_the_failed_operation_and_original_error() {
+    block_on(async {
+        for (operation, first_failed_block, code, message, operation_name) in [
+            (
+                RawOperation::Erase,
+                1,
+                ErrorCode::Unsupported,
+                "Erase command was rejected",
+                "Erase",
+            ),
+            (
+                RawOperation::Write,
+                0,
+                ErrorCode::DeviceDisconnected,
+                "USB interface disappeared",
+                "Write",
+            ),
+            (
+                RawOperation::Read,
+                0,
+                ErrorCode::Transport,
+                "Read status tag mismatch",
+                "Read",
+            ),
+        ] {
+            let mut device = MockDevice::new();
+            device.raw_failure = Some((operation, first_failed_block, Error::new(code, message)));
+            let (mut session, trace) = traced_loader_session(device);
+            let error = session
+                .write_idblock(&vec![0xaa; 128 * 512], true, 256, 16384)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, code);
+            assert!(error.message.contains(message));
+            assert!(error.message.contains(operation_name));
+            assert!(error.message.contains("chip 0"));
+            assert!(error
+                .message
+                .contains(&format!("verified {first_failed_block}/")));
+            let last_block = session.device_mut().erased_blocks.last().copied().unwrap();
+            assert!(error
+                .message
+                .contains(&format!("starting at physical block {last_block}")));
+            if operation != RawOperation::Erase {
+                assert!(error
+                    .message
+                    .contains(&format!("sector 0x{:08x}", last_block * 256)));
+            }
+            assert_eq!(session.device_mut().resets, 0);
+            assert!(session.device_mut().writes.is_empty());
+            let trace = trace.lock().unwrap();
+            let retries: Vec<_> = trace
+                .events
+                .iter()
+                .filter(|event| event.stage == "idblock_retry")
+                .collect();
+            assert!(!retries.is_empty());
+            assert!(retries.last().unwrap().message.contains(message));
+            assert!(retries.last().unwrap().message.contains("IDBlock copy"));
+            assert!(!trace
+                .events
+                .iter()
+                .any(|event| event.stage == "write_idblock" && event.completed > 0));
+        }
+    });
+}
+
+#[test]
+fn short_nand_idblock_transfers_report_direction_and_location_without_completion() {
+    block_on(async {
+        for read in [false, true] {
+            let mut device = MockDevice::new();
+            device.short_read = read;
+            device.short_write = !read;
+            let (mut session, trace) = traced_loader_session(device);
+            let error = session
+                .write_idblock(&vec![0xaa; 128 * 512], true, 256, 16384)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.code,
+                if read {
+                    ErrorCode::VerificationFailed
+                } else {
+                    ErrorCode::Transport
+                }
+            );
+            assert!(error.message.contains(if read {
+                "Short IDBlock read"
+            } else {
+                "Short IDBlock write"
+            }));
+            assert!(error.message.contains("chip 0 physical block"));
+            assert!(error.message.contains("sector 0x"));
+            assert!(error.message.contains("8447/8448 bytes"));
+            assert_eq!(session.device_mut().resets, 0);
+            assert!(!trace
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .any(|event| event.stage == "write_idblock" && event.completed > 0));
+        }
+    });
+}
+
+struct BufferSink(Vec<u8>);
+#[async_trait::async_trait]
+impl ByteSink for BufferSink {
+    async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+#[test]
+fn export_short_read_fails_without_emitting_partial_data_as_complete() {
+    block_on(async {
+        let mut device = MockDevice::new();
+        device.short_read = true;
+        let mut session = DeviceSession::new("a", device);
+        let mut sink = BufferSink(Vec::new());
+        assert!(session.export(&mut sink, 0, Some(1)).await.is_err());
+        assert!(sink.0.is_empty());
+    });
+}

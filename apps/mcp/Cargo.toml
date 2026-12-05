@@ -1,0 +1,23 @@
+[package]
+name = "rkdevtool-mcp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Streaming MCP server for native Rockchip device operations"
+
+[dependencies]
+rkdevtool-native.workspace = true
+rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+async-trait.workspace = true
+
+[dev-dependencies]
+rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-async-rw"] }

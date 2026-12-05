@@ -10,6 +10,13 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+/target/
+/apps/desktop/src-tauri/gen/
+/apps/desktop/src-tauri/binaries/
+*.tsbuildinfo
+/apps/web/public/wasm/
+/crates/rkdevtool-wasm/pkg/
+/tmp/
 *.local
 
 # Editor directories and files

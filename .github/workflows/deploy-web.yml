@@ -1,0 +1,93 @@
+name: deploy web
+
+on:
+  push:
+    branches-ignore:
+      - preview
+      - release
+    tags:
+      - "*"
+
+permissions:
+  contents: read
+
+# Every source branch shares preview; every tag shares release. A newer push
+# cancels an older build for the same destination before it can publish.
+concurrency:
+  group: web-${{ github.ref_type == 'tag' && 'release' || 'preview' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and verify browser application
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch portable USB protocol sources
+        run: git submodule update --init --recursive vendor/rockchiprs
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install frontend workspaces
+        run: npm ci
+      - name: Verify contracts and dependency boundaries
+        run: |
+          npm run check:contracts
+          npm run check:boundaries
+      - name: Check shared UI and browser clients
+        run: |
+          npm run check
+          npm test
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.13.1 --locked
+      - name: Build WASM and static assets
+        run: |
+          npm run build:wasm
+          npm run build --workspace @rkdevtool/web -- --base ./
+      - name: Verify the generated WASM and Worker
+        run: npm run test:wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-deployment
+          path: apps/web/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Publish static deployment branch
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      DEPLOYMENT_BRANCH: ${{ github.ref_type == 'tag' && 'release' || 'preview' }}
+      SOURCE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: deployment-repository
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-deployment
+          path: site
+      - name: Replace deployment branch with verified assets
+        shell: bash
+        run: |
+          previous_commit=$(git -C deployment-repository ls-remote origin "refs/heads/$DEPLOYMENT_BRANCH" | cut -f1)
+          git -C deployment-repository switch --orphan "$DEPLOYMENT_BRANCH"
+          cp -a site/. deployment-repository/
+          touch deployment-repository/.nojekyll
+          git -C deployment-repository config user.name 'github-actions[bot]'
+          git -C deployment-repository config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C deployment-repository add --all
+          git -C deployment-repository commit -m "Deploy web from $SOURCE_COMMIT"
+          git -C deployment-repository push \
+            "--force-with-lease=refs/heads/$DEPLOYMENT_BRANCH:$previous_commit" \
+            origin "HEAD:refs/heads/$DEPLOYMENT_BRANCH"

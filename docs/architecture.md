@@ -1,0 +1,128 @@
+# RKDevTool workspace architecture
+
+The workspace separates portable firmware algorithms, application use cases,
+platform services, and user-facing adapters. The same validated flash engine is
+used by CLI, desktop, browser WASM, and MCP.
+
+## Packages
+
+| Package             | Responsibility                                                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `rkdevtool-formats` | Bounded random-access sources, RKFW/RKAF indexing, Loader/IDBlock/ECC, parameter/GPT and Android sparse formats              |
+| `rkdevtool-core`    | Device sessions, complete preflight, source/target-bound flash plans, execution, cancellation and structured events          |
+| `rkdevtool-native`  | OS USB transports, official Windows driver, files, cache, device locks, task services and isolated legacy-tool compatibility |
+| `rkdevtool-cli`     | Arguments, short aliases, terminal/JSON/JSONL output and exit codes                                                          |
+| `rkdevtool-tauri`   | Desktop lifecycle, IPC, device snapshots and event forwarding                                                                |
+| `rkdevtool-wasm`    | WebUSB, browser file sources/sinks, local futures and JavaScript bindings                                                    |
+| `rkdevtool-mcp`     | MCP tools, stdio and Streamable HTTP, progress, task access and execution policy                                             |
+
+The Rust dependency direction is:
+
+```text
+CLI / Tauri / MCP -> native -> core -> formats
+Web UI -> WASM -------------> core -> formats
+```
+
+`rockusb` supplies the USB wire protocol, and `rockfile` supplies existing boot
+format primitives. Native and browser transports reuse the same protocol steps.
+Shared dependencies live under the repository-level `vendor/` directory.
+
+## Portable boundary
+
+Production code in formats/core must not depend on Tauri, Clap, Tokio, `nusb`,
+Windows APIs, `web-sys`, `std::fs`, native file paths or process execution.
+`ByteSource` provides a `u64` length and asynchronous bounded `read_at`; hosts
+provide a file or Blob implementation. Only bounded metadata/Loader regions are
+materialized; partition data stays streamed. Source indexes use 64-bit offsets,
+including RKAF/RKFW fields that wrap beyond 4 GiB.
+
+`DeviceIo` and `ByteSink` are host ports. Native futures retain `Send` bounds;
+WASM futures are local. No JavaScript object is given an unsafe `Send` impl.
+The core does not create an executor, sleep a thread or open a USB device.
+
+## Flash lifecycle
+
+```text
+inspect input -> bind target -> explicitly start RAM Loader if needed
+  -> read geometry/storage -> validate all image ranges and sparse chunks
+  -> produce ValidatedFlashPlan -> verify unchanged input and target
+  -> IDBlock/GPT/erase/image writes -> optional readback -> optional reboot
+```
+
+RAM Loader download is a device write, even though it does not persist a firmware
+image. A read-only preflight returns `needs_loader` rather than starting it.
+An opaque plan ID binds validated resources and options; it is not permission to
+write. The caller's execution policy remains a separate decision.
+
+Each session owns one connection and operations require its exclusive use.
+Native hosts also coordinate separate processes through device-specific locks.
+Cancellation is observed at defined block boundaries. A failed or disconnected
+operation is reported with its actual stage; it is not silently replayed.
+
+Native flash operations read indexed regions directly from the source package,
+so upgrading does not create a second firmware-sized temporary copy. Explicit
+extraction remains a separate file operation and preserves `BOOT`,
+`embedded-update.img`, member images and `partition-metadata.txt` for RKFW input.
+Existing output files are not overwritten. CLI and MCP RAM Loader downloads can
+read a matching standalone Loader or its bounded region in a firmware package.
+
+## Frontend boundary
+
+`packages/ui` contains shared Vue pages, forms, state, translations and components.
+It calls an injected `AppClient` and `PlatformServices` from `packages/client`.
+The desktop and web entry points provide these implementations. Shared UI code
+must not import Tauri plugins or call WebUSB directly.
+
+Device snapshots carry the selected ID and an ordered revision. The backend is
+authoritative; temporary disappearance does not select a different board, and
+older events cannot overwrite a newer selection. Local request state and device
+busy state are distinct. A skipped request cannot be reported as a success.
+
+Browser inputs are resource references backed by real File/Blob handles. A saved
+filename does not restore file access after a browser reload. Unsupported host
+capabilities are exposed explicitly instead of providing a misleading fallback.
+
+The browser adapter runs the WASM engine in a dedicated Worker. The page owns
+USB authorization, physical-device identity, the origin-wide lock and output
+streams; it exposes only fixed USB methods and acknowledged sink writes over
+RPC. File/Blob handles are cloned and USB chunks transfer owned buffers.
+Progress and results share one ordered channel, while cancellation can interrupt
+an operation waiting on I/O. Session disposal completes before the page releases
+USB. A Worker crash fails pending work and never replays a write.
+
+## Agent interface
+
+MCP and CLI directly use the native application service. MCP stdout is reserved
+for protocol messages; diagnostics use stderr. Progress is structured and mapped
+to a monotonically increasing MCP progress stream. Long task state remains
+queryable without submitting the write again. The repository skill describes
+how agents select targets, prepare, execute and validate outcomes using MCP or
+CLI, while the server enforces the actual execution policy.
+
+## Verification
+
+Portable tests exercise real algorithms with bounded fake sources and devices.
+Host contract tests cover disconnects, short reads/writes, changed inputs,
+storage mismatches, cancellation, task state and stream behavior. Frontend tests
+cover authoritative selection and request state. Native and WASM dependency
+graphs and builds are checked separately. Hardware compatibility is recorded
+separately from automated tests; a USB write result does not prove system boot.
+
+See [CLI](cli.md), [browser](web.md), [MCP](mcp.md), and [agent setup](agents.md)
+for independently buildable entry points. The Cargo workspace uses one root
+lockfile and `target/`; desktop resources are under `apps/desktop/src-tauri`.
+Native IPC types generate `schemas/native.schema.json` and
+`packages/client/src/generated.ts` through `npm run generate:contracts`.
+
+## Code style
+
+Run `npm run format` before committing and `npm run format:check` to verify the
+same rules used in CI. Prettier formats Vue, TypeScript, JavaScript, JSON, YAML
+and Markdown; rustfmt formats the seven workspace crates. Generated contracts
+use the same Prettier configuration. Submodules, build output and local scratch
+files are excluded.
+
+UI translations use vue-i18n with one composer per application. Both host entry
+points install the shared plugin; the selected language is persisted locally.
+Diagnostic logs use a separate English composer so copied reports remain
+consistent across UI languages.

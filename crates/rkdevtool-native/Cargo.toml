@@ -1,0 +1,26 @@
+[package]
+name = "rkdevtool-native"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Native USB, files, device sessions and jobs for RKDevTool."
+
+[dependencies]
+rkdevtool-core.workspace = true
+rkdevtool-formats.workspace = true
+rockusb = { workspace = true, features = ["nusb", "windows-driver"] }
+rockfile.workspace = true
+nusb = { version = "0.2.1", features = ["tokio"] }
+async-trait.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "fs", "io-util", "process", "macros"] }
+sha2 = "0.10"
+schemars = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }

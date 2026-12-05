@@ -1,0 +1,21 @@
+[package]
+name = "rkdevtool-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Runtime-independent RockUSB flash planning and execution"
+
+[dependencies]
+rkdevtool-formats.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rockusb.workspace = true
+rockfile.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+futures.workspace = true

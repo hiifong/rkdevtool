@@ -1,0 +1,118 @@
+name: workspace checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  headless:
+    name: Headless Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch portable USB protocol sources
+        run: git submodule update --init --recursive vendor/rockchiprs
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format workspace sources
+        run: cargo fmt -p rkdevtool-formats -p rkdevtool-core -p rkdevtool-native -p rkdevtool-cli -p rkdevtool-tauri -p rkdevtool-wasm -p rkdevtool-mcp -- --check
+      - name: Test portable formats, engine, native service, CLI and MCP
+        run: cargo test --locked --workspace --exclude rkdevtool-tauri
+      - name: Lint headless crates
+        run: cargo clippy --locked --workspace --exclude rkdevtool-tauri --all-targets --no-deps -- -D warnings
+
+  web:
+    name: Shared UI and WebUSB/WASM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch portable USB protocol sources
+        run: git submodule update --init --recursive vendor/rockchiprs
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install frontend workspaces
+        run: npm ci
+      - name: Check frontend and workspace formatting
+        run: npm run format:check
+      - name: Check generated contracts
+        run: npm run check:contracts
+      - name: Check dependency boundaries
+        run: node scripts/check-boundaries.mjs
+      - name: Type-check and test shared and browser clients
+        run: |
+          npm run check
+          npm test
+      - name: Check the portable engine for WASM
+        run: cargo check --locked -p rkdevtool-core -p rkdevtool-formats --target wasm32-unknown-unknown
+      - name: Lint the WASM adapter
+        run: cargo clippy --locked -p rkdevtool-wasm --target wasm32-unknown-unknown --no-deps -- -D warnings
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.13.1 --locked
+      - name: Build browser application and actual WASM bindings
+        run: npm run build:web
+      - name: Exercise the generated WASM with mock USB and large Blobs
+        run: npm run test:wasm
+      - name: Verify development WASM module loading over HTTP
+        run: |
+          node node_modules/vite/bin/vite.js apps/web --host 127.0.0.1 --port 1422 --strictPort > "$RUNNER_TEMP/rkdevtool-web.log" 2>&1 &
+          task_web_pid=$!
+          trap 'kill "$task_web_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..50}; do
+            if curl --silent --fail http://127.0.0.1:1422/ > /dev/null; then break; fi
+            sleep 0.2
+          done
+          RKDEVTOOL_WEB_URL=http://127.0.0.1:1422 npm run test:web-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rkdevtool-web
+          path: apps/web/dist/
+          if-no-files-found: error
+
+  desktop:
+    name: Desktop adapter
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch portable USB protocol sources
+        run: git submodule update --init --recursive vendor/rockchiprs
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Build shared desktop frontend
+        run: npm run build:desktop
+      - name: Check and test thin Tauri adapter
+        # Normal flashing and adapter tests do not require the optional tool
+        # submodule or its signing/private-repository credentials.
+        env:
+          TAURI_CONFIG: '{"bundle":{"resources":[]}}'
+        run: |
+          cargo check --locked -p rkdevtool-tauri
+          cargo test --locked -p rkdevtool-tauri --lib
+          cargo clippy --locked -p rkdevtool-tauri --all-targets --no-deps -- -D warnings

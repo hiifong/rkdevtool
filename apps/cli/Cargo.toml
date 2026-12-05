@@ -1,0 +1,20 @@
+[package]
+name = "rkdevtool-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Headless Rockchip device and firmware tools"
+
+[dependencies]
+rkdevtool-native.workspace = true
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+dirs = "6"
+
+[dev-dependencies]
+rkdevtool-formats.workspace = true
+tempfile = "3"

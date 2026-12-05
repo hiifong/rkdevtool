@@ -1,0 +1,17 @@
+[package]
+name = "rkdevtool-formats"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Portable Rockchip firmware formats and bounded random-access readers"
+
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+rockfile.workspace = true
+
+[dev-dependencies]
+futures.workspace = true

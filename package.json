@@ -3,11 +3,33 @@
   "private": true,
   "version": "0.16.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "workspaces": [
+    "apps/desktop",
+    "apps/web",
+    "packages/*"
+  ],
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
-    "preview": "vite preview",
-    "tauri": "tauri"
+    "dev": "npm run dev --workspace @rkdevtool/desktop",
+    "dev:web": "npm run build:wasm && npm run dev --workspace @rkdevtool/web",
+    "build": "npm run build:desktop",
+    "build:desktop": "vue-tsc --noEmit && npm run build --workspace @rkdevtool/desktop",
+    "bundle:desktop": "node scripts/build-desktop.mjs",
+    "build:web": "npm run build:wasm && vue-tsc --noEmit && npm run build --workspace @rkdevtool/web",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "check": "vue-tsc --noEmit",
+    "format": "node scripts/format.mjs",
+    "format:check": "node scripts/format.mjs --check",
+    "generate:contracts": "node scripts/generate-contracts.mjs",
+    "check:contracts": "node scripts/generate-contracts.mjs --check",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "tauri": "npm exec --workspace @rkdevtool/desktop -- tauri",
+    "test": "node --test tests/*.test.mjs apps/web/src/*.test.mjs scripts/*.test.mjs",
+    "test:wasm": "node --test crates/rkdevtool-wasm/tests/runtime.test.mjs tests/web-worker-integration.test.mjs",
+    "test:mcp": "node scripts/smoke-mcp.mjs",
+    "test:web-assets": "node --test tests/web-assets.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
@@ -20,6 +42,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "@vitejs/plugin-vue": "^6.0.7",
+    "prettier": "^3.10.2",
     "typescript": "~6.0.3",
     "vite": "^8.0.16",
     "vue-tsc": "^3.3.5"

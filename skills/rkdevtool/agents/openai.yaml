@@ -1,0 +1,4 @@
+interface:
+  display_name: "RKDevTool"
+  short_description: "Inspect and flash Rockchip boards with CLI or MCP"
+  default_prompt: "Use $rkdevtool to inspect this Rockchip firmware and prepare the requested device operation."

@@ -1,0 +1,13 @@
+node_modules/
+target/
+dist/
+**/dist/
+vendor/
+apps/desktop/src-tauri/bin/
+apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/gen/
+apps/web/public/wasm/
+crates/rkdevtool-wasm/pkg/
+tmp/
+package-lock.json
+Cargo.lock

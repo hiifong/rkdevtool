@@ -1,0 +1,430 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Contract",
+  "type": "object",
+  "properties": {
+    "device": {
+      "$ref": "#/$defs/DeviceDescriptor"
+    },
+    "error": {
+      "$ref": "#/$defs/NativeError"
+    },
+    "operation_request": {
+      "$ref": "#/$defs/OperationRequest"
+    },
+    "prepared_operation": {
+      "$ref": "#/$defs/PreparedOperation"
+    },
+    "task_event": {
+      "$ref": "#/$defs/TaskEvent"
+    },
+    "task_snapshot": {
+      "$ref": "#/$defs/TaskSnapshot"
+    }
+  },
+  "required": [
+    "operation_request",
+    "prepared_operation",
+    "task_snapshot",
+    "task_event",
+    "device",
+    "error"
+  ],
+  "$defs": {
+    "DeviceDescriptor": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "mode", "label"]
+    },
+    "DeviceQuery": {
+      "type": "string",
+      "enum": [
+        "info",
+        "chip_info",
+        "flash_id",
+        "flash_info",
+        "capability",
+        "storage",
+        "partitions",
+        "test"
+      ]
+    },
+    "ImageRow": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "storage": {
+          "type": "string"
+        }
+      },
+      "required": ["enabled", "storage", "address", "name", "path"]
+    },
+    "NativeError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": ["code", "message"]
+    },
+    "OperationRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "device_id": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string",
+              "const": "query"
+            },
+            "query": {
+              "$ref": "#/$defs/DeviceQuery"
+            }
+          },
+          "required": ["operation", "device_id", "query"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "device_id": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string",
+              "const": "download_loader"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": ["operation", "device_id", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "address": {
+              "type": ["integer", "null"],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "device_id": {
+              "type": "string"
+            },
+            "no_reboot": {
+              "type": "boolean",
+              "default": false
+            },
+            "operation": {
+              "type": "string",
+              "const": "write_image"
+            },
+            "partition": {
+              "type": ["string", "null"]
+            },
+            "path": {
+              "type": "string"
+            },
+            "storage": {
+              "type": ["string", "null"]
+            },
+            "verify": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": ["operation", "device_id", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "device_id": {
+              "type": "string"
+            },
+            "no_reboot": {
+              "type": "boolean",
+              "default": false
+            },
+            "operation": {
+              "type": "string",
+              "const": "upgrade"
+            },
+            "path": {
+              "type": "string"
+            },
+            "verify": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": ["operation", "device_id", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "device_id": {
+              "type": "string"
+            },
+            "force_by_address": {
+              "type": "boolean",
+              "default": false
+            },
+            "no_reboot": {
+              "type": "boolean",
+              "default": false
+            },
+            "operation": {
+              "type": "string",
+              "const": "download_images"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ImageRow"
+              }
+            },
+            "verify": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": ["operation", "device_id", "rows"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "all": {
+              "type": "boolean",
+              "default": false
+            },
+            "count": {
+              "type": ["integer", "null"],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "device_id": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string",
+              "const": "erase"
+            },
+            "partition": {
+              "type": ["string", "null"]
+            },
+            "start": {
+              "type": ["integer", "null"],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": ["operation", "device_id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": ["integer", "null"],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "device_id": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string",
+              "const": "export"
+            },
+            "path": {
+              "type": "string"
+            },
+            "start": {
+              "type": "integer",
+              "format": "uint64",
+              "default": 0,
+              "minimum": 0
+            }
+          },
+          "required": ["operation", "device_id", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "device_id": {
+              "type": "string"
+            },
+            "maskrom": {
+              "type": "boolean",
+              "default": false
+            },
+            "operation": {
+              "type": "string",
+              "const": "reboot"
+            }
+          },
+          "required": ["operation", "device_id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "device_id": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string",
+              "const": "switch_storage"
+            },
+            "storage": {
+              "type": "string"
+            }
+          },
+          "required": ["operation", "device_id", "storage"]
+        }
+      ]
+    },
+    "PreparedOperation": {
+      "type": "object",
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "needs_loader": {
+          "type": "boolean"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "summary": true
+      },
+      "required": ["plan_id", "device_id", "needs_loader", "summary"]
+    },
+    "TaskEvent": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "message": {
+          "type": ["string", "null"]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task_id": {
+          "type": "string"
+        }
+      },
+      "required": ["task_id", "sequence", "kind"]
+    },
+    "TaskProgress": {
+      "type": "object",
+      "properties": {
+        "completed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "partition": {
+          "type": ["string", "null"]
+        },
+        "stage": {
+          "type": "string"
+        },
+        "total": {
+          "type": ["integer", "null"],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": ["stage", "completed"]
+    },
+    "TaskSnapshot": {
+      "type": "object",
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NativeError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": true,
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "task_id": {
+          "type": "string"
+        }
+      },
+      "required": ["task_id", "device_id", "state"]
+    },
+    "TaskState": {
+      "type": "string",
+      "enum": ["queued", "running", "completed", "failed", "cancelled"]
+    }
+  }
+}
