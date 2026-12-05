@@ -66,6 +66,13 @@ extraction remains a separate file operation and preserves `BOOT`,
 Existing output files are not overwritten. CLI and MCP RAM Loader downloads can
 read a matching standalone Loader or its bounded region in a firmware package.
 
+Preparing a flash plan hashes the complete input; execution rechecks that hash
+before writing. Both passes stream actual byte progress as separate `hash_source`
+and `check_source` stages. The preflight summary appears only after validation
+finishes, and a failed or cancelled source check does not report completion.
+Hashing uses bounded buffers and throttled progress events. Development builds
+optimize SHA-256 so integrity checks remain practical for large firmware files.
+
 ## Frontend boundary
 
 `packages/ui` contains shared Vue pages, forms, state, translations and components.

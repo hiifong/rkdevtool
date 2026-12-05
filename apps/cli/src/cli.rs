@@ -515,7 +515,12 @@ fn write_event(
             if let Some(progress) = &event.progress {
                 let bytes = matches!(
                     progress.stage.as_str(),
-                    "write_partition" | "write_gpt" | "write_idblock" | "export"
+                    "hash_source"
+                        | "check_source"
+                        | "write_partition"
+                        | "write_gpt"
+                        | "write_idblock"
+                        | "export"
                 );
                 let quantity = if bytes {
                     progress
@@ -870,5 +875,59 @@ mod tests {
         let mut output = Vec::new();
         write_event(&mut output, &event, Progress::Off, true).unwrap();
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn source_hash_and_recheck_progress_use_bytes_and_rewrite_the_terminal_line() {
+        let total = 2 << 20;
+        for stage in ["hash_source", "check_source"] {
+            let mut plain = Vec::new();
+            let mut terminal = Vec::new();
+            let mut jsonl = Vec::new();
+            for (sequence, completed) in [0, 1024, 1 << 20, total].into_iter().enumerate() {
+                let event = TaskEvent {
+                    task_id: "task-1".into(),
+                    sequence: sequence as u64,
+                    kind: "progress".into(),
+                    progress: Some(rkdevtool_native::TaskProgress {
+                        stage: stage.into(),
+                        completed,
+                        total: Some(total),
+                        partition: Some("boot".into()),
+                    }),
+                    message: Some("Reading source".into()),
+                    snapshot: None,
+                };
+                write_event(&mut plain, &event, Progress::Plain, false).unwrap();
+                write_event(&mut terminal, &event, Progress::Auto, true).unwrap();
+                write_event(&mut jsonl, &event, Progress::Jsonl, true).unwrap();
+            }
+            assert_eq!(String::from_utf8(plain).unwrap(), format!(
+                "{stage} (boot): 0 B/2.00 MiB\n{stage} (boot): 1.00 KiB/2.00 MiB\n{stage} (boot): 1.00 MiB/2.00 MiB\n{stage} (boot): 2.00 MiB/2.00 MiB\n"
+            ));
+            assert_eq!(terminal.iter().filter(|byte| **byte == b'\n').count(), 0);
+            assert_eq!(terminal.iter().filter(|byte| **byte == b'\r').count(), 4);
+            let jsonl = String::from_utf8(jsonl).unwrap();
+            assert!(!jsonl.contains('\u{1b}'));
+            let progress: Vec<_> = jsonl
+                .lines()
+                .map(|line| {
+                    serde_json::from_str::<TaskEvent>(line)
+                        .unwrap()
+                        .progress
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(
+                progress
+                    .iter()
+                    .map(|event| event.completed)
+                    .collect::<Vec<_>>(),
+                [0, 1024, 1 << 20, total]
+            );
+            assert!(progress
+                .iter()
+                .all(|event| event.stage == stage && event.total == Some(total)));
+        }
     }
 }

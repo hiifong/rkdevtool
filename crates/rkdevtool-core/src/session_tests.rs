@@ -316,6 +316,336 @@ fn traced_loader_session(
     (session, trace)
 }
 
+#[derive(Clone, Copy)]
+enum HashReadFailure {
+    Error,
+    Empty,
+    Oversized,
+}
+
+struct PatternSource {
+    length: u64,
+    reads: Vec<(u64, usize)>,
+    failure: Option<HashReadFailure>,
+    cancel_on_read: Option<(u64, CancellationToken)>,
+}
+
+impl PatternSource {
+    fn new(length: u64) -> Self {
+        Self {
+            length,
+            reads: Vec::new(),
+            failure: None,
+            cancel_on_read: None,
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+impl ByteSource for PatternSource {
+    fn len(&self) -> u64 {
+        self.length
+    }
+
+    async fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> formats::Result<usize> {
+        self.reads.push((offset, buffer.len()));
+        if offset >= HASH_CHUNK as u64 {
+            match self.failure {
+                Some(HashReadFailure::Error) => {
+                    return Err(formats::Error::new("Source read failed"));
+                }
+                Some(HashReadFailure::Empty) => return Ok(0),
+                Some(HashReadFailure::Oversized) => return Ok(buffer.len() + 1),
+                None => {}
+            }
+        }
+        let count = (self.length.saturating_sub(offset)).min(buffer.len() as u64) as usize;
+        buffer[..count].fill(0x5a);
+        if let Some((cancel_offset, token)) = &self.cancel_on_read {
+            if offset >= *cancel_offset {
+                token.cancel();
+            }
+        }
+        Ok(count)
+    }
+}
+
+#[test]
+fn preflight_and_recheck_report_real_source_bytes_as_distinct_stages() {
+    block_on(async {
+        let mut source = MemorySource(vec![0x5a; 2 * HASH_CHUNK + 37]);
+        let total = source.len();
+        let expected = format!("{:x}", Sha256::digest(&source.0));
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        let plan = session
+            .prepare_image(&mut source, request(false, false))
+            .await
+            .unwrap();
+        assert_eq!(plan.summary().source_sha256, expected);
+        assert_eq!(session.device_mut().mutations(), 0);
+        session.execute_flash(&mut source, plan).await.unwrap();
+        assert!(session
+            .device_mut()
+            .writes
+            .iter()
+            .all(|(_, bytes)| *bytes <= CHUNK));
+
+        let trace = trace.lock().unwrap();
+        let events = &trace.events;
+        assert_eq!(events[0].stage, "prepare");
+        assert_eq!((events[0].completed, events[0].total), (0, None));
+        assert_eq!(events[0].target.as_deref(), Some("boot"));
+        for stage in ["hash_source", "check_source"] {
+            let progress: Vec<_> = events.iter().filter(|event| event.stage == stage).collect();
+            assert_eq!(progress.first().unwrap().completed, 0);
+            assert_eq!(progress.last().unwrap().completed, total);
+            assert!(
+                progress
+                    .iter()
+                    .all(|event| event.total == Some(total)
+                        && event.target.as_deref() == Some("boot"))
+            );
+            assert!(progress
+                .iter()
+                .any(|event| event.completed > 0 && event.completed < total));
+            assert!(progress
+                .windows(2)
+                .all(|pair| pair[0].completed < pair[1].completed));
+        }
+        let prepared = events
+            .iter()
+            .position(|event| event.stage == "prepared")
+            .unwrap();
+        let recheck = events
+            .iter()
+            .position(|event| event.stage == "check_source" && event.completed == 0)
+            .unwrap();
+        assert!(prepared < recheck);
+        assert!(events
+            .windows(2)
+            .all(|pair| pair[0].sequence < pair[1].sequence));
+    });
+}
+
+#[test]
+fn firmware_preflight_announces_validation_before_hashing_the_package() {
+    block_on(async {
+        let mut source = package(&[("boot", 128, vec![0x5a; 512])]);
+        let total = source.len();
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        session
+            .prepare_flash(&mut source, FlashOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(session.device_mut().mutations(), 0);
+        let trace = trace.lock().unwrap();
+        let events = &trace.events;
+        assert_eq!(events[0].stage, "prepare");
+        assert_eq!((events[0].completed, events[0].total), (0, None));
+        let hash: Vec<_> = events
+            .iter()
+            .filter(|event| event.stage == "hash_source")
+            .collect();
+        assert_eq!(hash.first().unwrap().completed, 0);
+        assert_eq!(hash.last().unwrap().completed, total);
+        assert!(hash
+            .iter()
+            .all(|event| event.target.is_none() && event.total == Some(total)));
+        let prepared = events.last().unwrap();
+        assert_eq!(prepared.stage, "prepared");
+        assert_eq!((prepared.completed, prepared.total), (1, Some(1)));
+    });
+}
+
+#[test]
+fn successive_image_hashes_keep_their_batch_targets_distinct() {
+    block_on(async {
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        for (name, sector) in [("boot", 128), ("rootfs", 256)] {
+            let mut source = MemorySource(vec![0x5a; 512]);
+            let plan = session
+                .prepare_image(
+                    &mut source,
+                    WriteImageRequest {
+                        name: name.into(),
+                        target: WriteTarget::Lba {
+                            start_sector: sector,
+                        },
+                        verify: false,
+                        reboot: false,
+                    },
+                )
+                .await
+                .unwrap();
+            session.execute_flash(&mut source, plan).await.unwrap();
+        }
+        let trace = trace.lock().unwrap();
+        for name in ["boot", "rootfs"] {
+            for stage in ["hash_source", "check_source"] {
+                let progress: Vec<_> = trace
+                    .events
+                    .iter()
+                    .filter(|event| event.stage == stage && event.target.as_deref() == Some(name))
+                    .collect();
+                assert_eq!(progress.len(), 2);
+                assert_eq!(progress[0].completed, 0);
+                assert_eq!((progress[1].completed, progress[1].total), (512, Some(512)));
+            }
+        }
+    });
+}
+
+#[test]
+fn large_source_hashing_uses_megabyte_reads_and_bounded_byte_progress() {
+    block_on(async {
+        let total = 128 * HASH_CHUNK as u64 + 511;
+        let mut source = PatternSource::new(total);
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        session
+            .hash_source(&mut source, "hash_source", Some("rootfs"), None)
+            .await
+            .unwrap();
+        assert_eq!(source.reads.len(), 129);
+        let mut expected_offset = 0;
+        for (offset, bytes) in &source.reads {
+            assert_eq!(*offset, expected_offset);
+            assert_eq!(*bytes as u64, (total - offset).min(HASH_CHUNK as u64));
+            expected_offset += *bytes as u64;
+        }
+        assert_eq!(expected_offset, total);
+        let trace = trace.lock().unwrap();
+        let events = &trace.events;
+        assert!((3..=102).contains(&events.len()));
+        assert_eq!(events.first().unwrap().completed, 0);
+        assert_eq!(events.last().unwrap().completed, total);
+        assert!(events.iter().all(|event| event.stage == "hash_source"
+            && event.target.as_deref() == Some("rootfs")
+            && event.total == Some(total)));
+        assert!(events
+            .windows(2)
+            .all(|pair| pair[0].completed < pair[1].completed));
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn cancelled_hashing_never_completes_the_stage_or_mutates_the_device() {
+    block_on(async {
+        for execute in [false, true] {
+            let total = 2 * HASH_CHUNK as u64 + 37;
+            let token = CancellationToken::default();
+            let mut source = PatternSource::new(total);
+            let (session, trace) = traced_loader_session(MockDevice::new());
+            let mut session = session.with_cancellation(token.clone());
+            let error = if execute {
+                let plan = session
+                    .prepare_image(&mut source, request(false, true))
+                    .await
+                    .unwrap();
+                source.cancel_on_read = Some((2 * HASH_CHUNK as u64, token));
+                session.execute_flash(&mut source, plan).await.unwrap_err()
+            } else {
+                source.cancel_on_read = Some((2 * HASH_CHUNK as u64, token));
+                session
+                    .prepare_image(&mut source, request(false, true))
+                    .await
+                    .unwrap_err()
+            };
+            assert_eq!(error.code, ErrorCode::Cancelled);
+            assert_eq!(session.device_mut().mutations(), 0);
+            let stage = if execute {
+                "check_source"
+            } else {
+                "hash_source"
+            };
+            let trace = trace.lock().unwrap();
+            assert!(trace
+                .events
+                .iter()
+                .any(|event| event.stage == stage && event.completed == 0));
+            assert!(!trace
+                .events
+                .iter()
+                .any(|event| event.stage == stage && event.completed == total));
+            assert!(!trace.events.iter().any(|event| event.stage == "completed"));
+        }
+    });
+}
+
+#[test]
+fn failed_or_short_source_reads_never_complete_hashing_or_begin_writes() {
+    block_on(async {
+        for execute in [false, true] {
+            for failure in [
+                HashReadFailure::Error,
+                HashReadFailure::Empty,
+                HashReadFailure::Oversized,
+            ] {
+                let total = 2 * HASH_CHUNK as u64 + 37;
+                let mut source = PatternSource::new(total);
+                let (mut session, trace) = traced_loader_session(MockDevice::new());
+                let error = if execute {
+                    let plan = session
+                        .prepare_image(&mut source, request(false, true))
+                        .await
+                        .unwrap();
+                    source.failure = Some(failure);
+                    session.execute_flash(&mut source, plan).await.unwrap_err()
+                } else {
+                    source.failure = Some(failure);
+                    session
+                        .prepare_image(&mut source, request(false, true))
+                        .await
+                        .unwrap_err()
+                };
+                assert!(error.message.contains("read"));
+                assert_eq!(session.device_mut().mutations(), 0);
+                let stage = if execute {
+                    "check_source"
+                } else {
+                    "hash_source"
+                };
+                let trace = trace.lock().unwrap();
+                assert!(!trace
+                    .events
+                    .iter()
+                    .any(|event| event.stage == stage && event.completed == total));
+                assert!(!trace.events.iter().any(|event| event.stage == "completed"));
+            }
+        }
+    });
+}
+
+#[test]
+fn modified_source_recheck_never_claims_success_or_starts_persistent_writes() {
+    block_on(async {
+        let mut source = MemorySource(vec![0x5a; 2 * HASH_CHUNK + 37]);
+        let total = source.len();
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        let plan = session
+            .prepare_image(&mut source, request(false, true))
+            .await
+            .unwrap();
+        *source.0.last_mut().unwrap() ^= 1;
+        let error = session.execute_flash(&mut source, plan).await.unwrap_err();
+        assert!(error.message.contains("changed after preflight"));
+        assert_eq!(session.device_mut().mutations(), 0);
+        let trace = trace.lock().unwrap();
+        let events: Vec<_> = trace
+            .events
+            .iter()
+            .filter(|event| event.stage == "check_source")
+            .collect();
+        assert_eq!(events.first().unwrap().completed, 0);
+        assert!(events
+            .iter()
+            .any(|event| event.completed > 0 && event.completed < total));
+        assert!(events.iter().all(|event| event.completed < total));
+        assert!(!trace.events.iter().any(|event| event.stage == "completed"));
+    });
+}
+
 #[test]
 fn raw_writes_pad_only_the_last_sector_and_verify_before_reboot() {
     block_on(async {

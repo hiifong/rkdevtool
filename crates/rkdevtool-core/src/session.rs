@@ -9,6 +9,7 @@ use std::time::Duration;
 
 const SECTOR: usize = 512;
 const CHUNK: usize = 128 * SECTOR;
+const HASH_CHUNK: usize = 1024 * 1024;
 const METADATA_LIMIT: usize = 4 * 1024 * 1024;
 const LOADER_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -31,6 +32,7 @@ struct ImagePlan {
 #[derive(Debug, Clone)]
 pub struct ValidatedFlashPlan {
     summary: FlashPlanSummary,
+    source_target: Option<String>,
     images: Vec<ImagePlan>,
     gpt: Option<GptTables>,
     idblock: Option<Vec<u8>>,
@@ -323,6 +325,13 @@ impl<D: DeviceIo> DeviceSession<D> {
         options: FlashOptions,
     ) -> Result<ValidatedFlashPlan> {
         self.check_cancelled()?;
+        self.event(
+            "prepare",
+            None,
+            0,
+            None,
+            "Validating firmware images and flash ranges",
+        );
         let index = formats::inspect(source).await?;
         let info = self.device.flash_info().await.map_err(|error| {
             Error::new(
@@ -450,7 +459,7 @@ impl<D: DeviceIo> DeviceSession<D> {
             )
             .await?;
         }
-        let hash = self.hash_source(source).await?;
+        let hash = self.hash_source(source, "hash_source", None, None).await?;
         let total = images
             .iter()
             .map(|image| image.summary.sector_count * 512)
@@ -477,6 +486,7 @@ impl<D: DeviceIo> DeviceSession<D> {
         );
         Ok(ValidatedFlashPlan {
             summary,
+            source_target: None,
             images,
             gpt,
             idblock,
@@ -493,6 +503,14 @@ impl<D: DeviceIo> DeviceSession<D> {
         source: &mut dyn ByteSource,
         request: WriteImageRequest,
     ) -> Result<ValidatedFlashPlan> {
+        self.check_cancelled()?;
+        self.event(
+            "prepare",
+            Some(&request.name),
+            0,
+            None,
+            "Validating image and flash range",
+        );
         let info = self.device.flash_info().await?;
         let storage = self.device.storage().await?;
         let (start, limit) = match &request.target {
@@ -516,6 +534,7 @@ impl<D: DeviceIo> DeviceSession<D> {
             }
         };
         let source_length = source.len();
+        let source_target = request.name.clone();
         let mut images = vec![
             self.prepare_image_region(
                 source,
@@ -533,7 +552,9 @@ impl<D: DeviceIo> DeviceSession<D> {
         if raw_nand {
             prepare_ubi_erase(source, &mut images, block_size, info.sectors(), None).await?;
         }
-        let hash = self.hash_source(source).await?;
+        let hash = self
+            .hash_source(source, "hash_source", Some(&source_target), None)
+            .await?;
         let summary = FlashPlanSummary {
             device_id: self.device_id.clone(),
             storage: storage_name(storage).into(),
@@ -547,8 +568,16 @@ impl<D: DeviceIo> DeviceSession<D> {
             reboot: request.reboot,
             warnings: Vec::new(),
         };
+        self.event(
+            "prepared",
+            Some(&source_target),
+            1,
+            Some(1),
+            "Image and flash range passed preflight",
+        );
         Ok(ValidatedFlashPlan {
             summary,
+            source_target: Some(source_target),
             images,
             gpt: None,
             idblock: None,
@@ -608,18 +637,58 @@ impl<D: DeviceIo> DeviceSession<D> {
         })
     }
 
-    async fn hash_source(&mut self, source: &mut dyn ByteSource) -> Result<String> {
+    async fn hash_source(
+        &mut self,
+        source: &mut dyn ByteSource,
+        stage: &str,
+        target: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<String> {
+        self.check_cancelled()?;
+        let total = source.len();
+        let (message, completed_message) = if expected.is_some() {
+            (
+                "Rechecking source before writing",
+                "Source matches preflight SHA-256",
+            )
+        } else {
+            ("Calculating source SHA-256", "Source SHA-256 calculated")
+        };
+        self.event(stage, target, 0, Some(total), message);
         let mut hasher = Sha256::new();
-        let mut data = vec![0; CHUNK];
+        let mut data = vec![0; HASH_CHUNK];
         let mut offset = 0;
-        while offset < source.len() {
+        let mut last_progress = 0;
+        let progress_step = total.div_ceil(100).max(HASH_CHUNK as u64);
+        while offset < total {
             self.check_cancelled()?;
-            let count = (source.len() - offset).min(CHUNK as u64) as usize;
+            if source.len() != total {
+                return Err(Error::invalid(
+                    "Source length changed while calculating SHA-256",
+                ));
+            }
+            let count = (total - offset).min(HASH_CHUNK as u64) as usize;
             read_exact_at(source, offset, &mut data[..count]).await?;
+            self.check_cancelled()?;
             hasher.update(&data[..count]);
             offset += count as u64;
+            if offset < total && offset - last_progress >= progress_step {
+                self.event(stage, target, offset, Some(total), message);
+                last_progress = offset;
+            }
         }
-        Ok(format!("{:x}", hasher.finalize()))
+        self.check_cancelled()?;
+        if source.len() != total {
+            return Err(Error::invalid(
+                "Source length changed while calculating SHA-256",
+            ));
+        }
+        let hash = format!("{:x}", hasher.finalize());
+        if expected.is_some_and(|expected| expected != hash) {
+            return Err(Error::invalid("Firmware changed after preflight"));
+        }
+        self.event(stage, target, total, Some(total), completed_message);
+        Ok(hash)
     }
 
     pub async fn execute_flash(
@@ -633,9 +702,13 @@ impl<D: DeviceIo> DeviceSession<D> {
                 "Flash plan does not match the resource or target",
             ));
         }
-        if self.hash_source(source).await? != plan.summary.source_sha256 {
-            return Err(Error::invalid("Firmware changed after preflight"));
-        }
+        self.hash_source(
+            source,
+            "check_source",
+            plan.source_target.as_deref(),
+            Some(&plan.summary.source_sha256),
+        )
+        .await?;
         let info = self.device.flash_info().await?;
         if info.sectors() != plan.sectors
             || u32::from(info.block_size_sectors()) != plan.block_size

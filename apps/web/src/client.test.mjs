@@ -332,6 +332,78 @@ test("browser progress identifies each phase, partition and operation independen
   assert.notEqual(logs.find((event) => event.progress_id).progress_id, progress[0].progress_id);
 });
 
+test("source hashing and checking advance byte progress in separate compact UI rows", async () => {
+  const { createAppState } = await import("../../../packages/ui/src/composables/useAppState.ts");
+  const state = createAppState();
+  const f = fixture();
+  const logs = [];
+  await f.client.onLog((event) => {
+    logs.push(event);
+    state.appendLog(event.text, event.level, event.update, event.progress_id);
+  });
+  await f.connect();
+  const total = 2 * 1024 * 1024;
+  const sources = ["boot", "rootfs"];
+  f.controls.executeEvents = [
+    ...sources.flatMap((target) =>
+      [0, total / 2, total / 2, total].map((completed) => ({
+        stage: "hash_source",
+        target,
+        completed,
+        total,
+        message: "Hashing source",
+      })),
+    ),
+    {
+      stage: "prepared",
+      completed: 1,
+      total: 1,
+      message: "All images and flash ranges passed preflight",
+    },
+    ...sources.flatMap((target) =>
+      [0, total / 2, total / 2, total].map((completed) => ({
+        stage: "check_source",
+        target,
+        completed,
+        total,
+        message: "Checking source",
+      })),
+    ),
+    ...sources.flatMap((target) =>
+      [0, total].map((completed) => ({
+        stage: "write_partition",
+        target,
+        completed,
+        total,
+        message: "Writing partition",
+      })),
+    ),
+  ];
+  await f.client.upgradeFirmware(f.file("update.img"), true);
+  for (const stage of ["hash_source", "check_source"]) {
+    const phase = logs.filter(
+      (event) => event.progress_id && JSON.parse(event.progress_id)[1] === stage,
+    );
+    assert.deepEqual(
+      phase.slice(0, 4).map((event) => event.text),
+      [
+        `${stage === "hash_source" ? "Hashing" : "Checking"} source [boot]: 0 B / 2.00 MiB (0%)`,
+        `${stage === "hash_source" ? "Hashing" : "Checking"} source [boot]: 1.00 MiB / 2.00 MiB (50%)`,
+        `${stage === "hash_source" ? "Hashing" : "Checking"} source [boot]: 1.00 MiB / 2.00 MiB (50%)`,
+        `${stage === "hash_source" ? "Hashing" : "Checking"} source [boot]: 2.00 MiB / 2.00 MiB (100%)`,
+      ],
+    );
+    assert.equal(new Set(phase.slice(0, 4).map((event) => event.progress_id)).size, 1);
+    assert.notEqual(phase[0].progress_id, phase[4].progress_id);
+  }
+  const progress = state.logs.value.filter((line) => line.progressId);
+  assert.equal(progress.length, 7, "Repeated byte updates must not append additional log rows");
+  assert.equal(new Set(progress.map((line) => line.progressId)).size, 7);
+  assert.ok(progress.every((line) => line.text.endsWith("(100%)")));
+  const prepared = progress.find((line) => JSON.parse(line.progressId)[1] === "prepared");
+  assert.equal(prepared.text, "All images and flash ranges passed preflight (100%)");
+});
+
 test("RAM transfer and readiness completion update their own Loader phase", async () => {
   const f = fixture();
   const logs = [];

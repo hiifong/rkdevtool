@@ -280,7 +280,9 @@ fn log_event(event: TaskEvent) -> Option<ToolLogEvent> {
                 ));
             } else if matches!(
                 progress.stage.as_str(),
-                "write_idblock"
+                "hash_source"
+                    | "check_source"
+                    | "write_idblock"
                     | "write_gpt"
                     | "write_partition"
                     | "verify_partition"
@@ -478,6 +480,52 @@ mod log_tests {
         );
         assert!(log.update);
         assert!(log.progress_id.is_some());
+    }
+
+    #[test]
+    fn source_hash_and_recheck_progress_use_bytes_and_keep_distinct_phase_rows() {
+        let mut phases = std::collections::HashSet::new();
+        for stage in ["hash_source", "check_source"] {
+            let mut key = None;
+            for (completed, bytes, percent) in
+                [(0, "0 B", 0), (512, "512 B", 50), (1024, "1.00 KiB", 100)]
+            {
+                let log = progress_with_total(
+                    "task",
+                    stage,
+                    Some("boot"),
+                    completed,
+                    1024,
+                    "Reading source",
+                );
+                assert_eq!(
+                    log.text,
+                    format!("Reading source [boot]: {bytes} / 1.00 KiB ({percent}%)")
+                );
+                assert!(log.update);
+                if let Some(key) = &key {
+                    assert_eq!(log.progress_id.as_ref(), Some(key));
+                } else {
+                    key = log.progress_id.clone();
+                }
+            }
+            assert!(phases.insert(key.unwrap()));
+            assert!(phases.insert(
+                progress("task", stage, Some("rootfs"), 0)
+                    .progress_id
+                    .unwrap()
+            ));
+        }
+        assert!(phases.insert(
+            progress("task", "prepared", None, 1024)
+                .progress_id
+                .unwrap()
+        ));
+        assert!(phases.insert(
+            progress("task", "write_partition", Some("boot"), 0)
+                .progress_id
+                .unwrap()
+        ));
     }
 
     #[test]

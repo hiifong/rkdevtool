@@ -137,6 +137,8 @@ function operationLog(event: BrowserOperationEvent, operationId: string): ToolLo
     const percent = Math.min(100, Math.floor((event.completed / total) * 100));
     if (
       [
+        "hash_source",
+        "check_source",
         "write_idblock",
         "write_gpt",
         "write_partition",

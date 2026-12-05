@@ -38,3 +38,7 @@ codegen-units = 1
 lto = true
 opt-level = 3
 strip = true
+
+# Keep full-file integrity checks responsive when running the app from source.
+[profile.dev.package.sha2]
+opt-level = 3
