@@ -3,6 +3,21 @@
 The CLI uses the same native service and portable flash engine as the desktop
 application. Building it does not require Tauri or a system webview.
 
+## Standalone downloads
+
+Download `rkdevtool-cli-<target>.tar.gz` from
+[Releases](https://github.com/hiifong/rkdevtool/releases). Each archive contains
+`rkdevtool-cli` and `rkdevtool-mcp` (`.exe` on Windows).
+
+| Platform            | Target                     |
+| ------------------- | -------------------------- |
+| macOS Apple Silicon | `aarch64-apple-darwin`     |
+| macOS Intel         | `x86_64-apple-darwin`      |
+| Windows x64         | `x86_64-pc-windows-msvc`   |
+| Linux x64           | `x86_64-unknown-linux-gnu` |
+
+## Build from source
+
 ```sh
 cargo run -p rkdevtool-cli -- --help
 cargo run -p rkdevtool-cli -- ld --json

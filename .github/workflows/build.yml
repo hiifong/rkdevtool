@@ -189,7 +189,7 @@ jobs:
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }} --config src-tauri/tauri.bundle.conf.json
 
-  build-headless:
+  build-cli:
     needs: validate
     permissions:
       contents: read
@@ -227,25 +227,25 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-assets
-          tar -czf "release-assets/rkdevtool-headless-${{ matrix.target }}.tar.gz" \
+          tar -czf "release-assets/rkdevtool-cli-${{ matrix.target }}.tar.gz" \
             -C "target/${{ matrix.target }}/release" \
             "rkdevtool-cli${{ matrix.extension }}" "rkdevtool-mcp${{ matrix.extension }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: rkdevtool-headless-${{ matrix.target }}
+          name: rkdevtool-cli-${{ matrix.target }}
           path: release-assets/*.tar.gz
           if-no-files-found: error
 
-  publish-headless:
+  publish-cli:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [publish-tauri, build-headless]
+    needs: [publish-tauri, build-cli]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: rkdevtool-headless-*
+          pattern: rkdevtool-cli-*
           path: release-assets
           merge-multiple: true
       - name: Attach CLI and MCP archives to the existing release

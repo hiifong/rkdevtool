@@ -4,6 +4,10 @@
 MCP SDK. It runs without Tauri, a webview, or a running desktop application.
 Both stdio and Streamable HTTP support progress while a tool request is active.
 
+Prebuilt `rkdevtool-mcp` executables are included with the CLI in
+`rkdevtool-cli-<target>.tar.gz` on the
+[Releases page](https://github.com/hiifong/rkdevtool/releases).
+
 ## Build and configure
 
 ```sh
