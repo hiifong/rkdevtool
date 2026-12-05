@@ -6,7 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::path::Path;
 
 pub struct DeviceLock {
-    _file: File,
+    file: File,
 }
 
 impl DeviceLock {
@@ -25,7 +25,15 @@ impl DeviceLock {
                 format!("Device {identity} is already in use by another process: {error}"),
             )
         })?;
-        Ok(Self { _file: file })
+        Ok(Self { file })
+    }
+}
+
+impl Drop for DeviceLock {
+    fn drop(&mut self) {
+        // Closing this descriptor alone may leave the lock held by descriptors
+        // briefly inherited by a concurrently spawned process before exec.
+        let _ = self.file.unlock();
     }
 }
 
@@ -45,6 +53,68 @@ mod tests {
         );
         assert!(DeviceLock::acquire(root.path(), "board-b").is_ok());
         drop(lock);
-        assert!(DeviceLock::acquire(root.path(), "board-a").is_ok());
+        DeviceLock::acquire(root.path(), "board-a").unwrap();
+    }
+
+    #[test]
+    fn inherited_file_handles_do_not_extend_the_device_lock_lifetime() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = DeviceLock::acquire(root.path(), "board-a").unwrap();
+        // A concurrent process spawn can inherit the open file description
+        // between fork and exec, even when the descriptor is close-on-exec.
+        let inherited = lock.file.try_clone().unwrap();
+        drop(lock);
+
+        let next = DeviceLock::acquire(root.path(), "board-a").unwrap();
+        drop(inherited);
+        assert_eq!(
+            DeviceLock::acquire(root.path(), "board-a")
+                .err()
+                .unwrap()
+                .code,
+            "device_busy"
+        );
+        drop(next);
+        DeviceLock::acquire(root.path(), "board-a").unwrap();
+    }
+
+    #[test]
+    fn device_lock_excludes_other_processes_until_its_owner_is_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let probe = |expected: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "locks::tests::device_lock_subprocess_probe"])
+                .env("RKDEVTOOL_LOCK_PROBE_ROOT", root.path())
+                .env("RKDEVTOOL_LOCK_PROBE_EXPECTED", expected)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "Lock probe failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let owner = DeviceLock::acquire(root.path(), "board-a").unwrap();
+        probe("busy");
+        drop(owner);
+        probe("available");
+    }
+
+    #[test]
+    fn device_lock_subprocess_probe() {
+        // The parent test invokes this same executable with a private fixture;
+        // ordinary test runs do not need a helper binary or a connected board.
+        let Some(root) = std::env::var_os("RKDEVTOOL_LOCK_PROBE_ROOT") else {
+            return;
+        };
+        let result = DeviceLock::acquire(Path::new(&root), "board-a");
+        match std::env::var("RKDEVTOOL_LOCK_PROBE_EXPECTED").as_deref() {
+            Ok("busy") => assert_eq!(result.err().unwrap().code, "device_busy"),
+            Ok("available") => {
+                result.unwrap();
+            }
+            expected => panic!("Unknown lock probe expectation: {expected:?}"),
+        }
     }
 }

@@ -168,8 +168,10 @@ impl<D: DeviceIo> DeviceSession<D> {
                         return Err(Error::invalid("GPT partition has reversed sector range"));
                     }
                     let name: Vec<u16> = entry[56..128]
-                        .chunks_exact(2)
-                        .map(|word| u16::from_le_bytes(word.try_into().unwrap()))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|word| u16::from_le_bytes(*word))
                         .take_while(|word| *word != 0)
                         .collect();
                     partitions.push(Partition {
@@ -1051,8 +1053,10 @@ impl<D: DeviceIo> DeviceSession<D> {
                 ));
             }
             if readback
-                .chunks_exact(528)
-                .zip(chunk.chunks_exact(528))
+                .as_chunks::<528>()
+                .0
+                .iter()
+                .zip(chunk.as_chunks::<528>().0)
                 .any(|(read, expected)| read[..512] != expected[..512])
             {
                 return Err(Error::new(

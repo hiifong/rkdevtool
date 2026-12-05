@@ -212,7 +212,9 @@ fn parse_gpt_guid(value: &str) -> Result<[u8; 16], String> {
     guid[6..8].copy_from_slice(&third.to_le_bytes());
     for (index, pair) in format!("{}{}", groups[3], groups[4])
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .enumerate()
     {
         let hex = std::str::from_utf8(pair)

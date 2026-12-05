@@ -10,7 +10,7 @@ description = "Browser File and WebUSB host adapter for the RKDevTool engine"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 rkdevtool-core.workspace = true
 rkdevtool-formats.workspace = true
 rockusb.workspace = true

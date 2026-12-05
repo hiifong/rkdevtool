@@ -74,7 +74,7 @@ fn rc4_crypt(data: &mut [u8]) {
 }
 
 fn rc4_full_sectors(data: &mut [u8]) {
-    for sector in data.chunks_exact_mut(SECTOR_SIZE) {
+    for sector in data.as_chunks_mut::<SECTOR_SIZE>().0 {
         rc4_crypt(sector);
     }
 }
@@ -287,8 +287,10 @@ pub fn make_nand_idblock_pages(idblock: &[u8]) -> Result<Vec<u8>, String> {
         .ok_or_else(|| "Loader IDBlock is too large for raw NAND pages".to_string())?;
     let mut pages = vec![0xff; raw_size];
     for (page_index, (source, page)) in idblock
-        .chunks_exact(SECTOR_SIZE)
-        .zip(pages.chunks_exact_mut(NAND_RAW_SECTOR_SIZE))
+        .as_chunks::<SECTOR_SIZE>()
+        .0
+        .iter()
+        .zip(pages.as_chunks_mut::<NAND_RAW_SECTOR_SIZE>().0)
         .enumerate()
     {
         page[..SECTOR_SIZE].copy_from_slice(source);
