@@ -12,7 +12,11 @@ Cross-platform Rockchip USB tools with a shared Rust flashing engine, desktop GU
 
 The new adapters are available in the source workspace. / 新增入口请从当前源码构建。
 
-## Screenshots
+## Screenshots / 界面预览
+
+Screenshots show the current WebUSB interface; the desktop app shares the same page layout.
+
+截图来自当前 WebUSB 界面，桌面版共用同一页面布局。
 
 ### Download Image / 下载镜像
 
