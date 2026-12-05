@@ -563,8 +563,8 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(error.code, "legacy_tool_failed");
-        assert!(error.message.contains("Fail"));
+        assert_eq!(error.code, "legacy_tool_failed", "{error:?}");
+        assert!(error.message.contains("Fail"), "{error:?}");
     }
 
     #[cfg(unix)]
