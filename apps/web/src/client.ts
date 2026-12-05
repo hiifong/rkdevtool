@@ -1,3 +1,4 @@
+import packageInfo from "../package.json" with { type: "json" };
 import type {
   ActionParams,
   AppClient,
@@ -897,7 +898,7 @@ export function createBrowserClient(
       }
     },
     getToolInfo: async () => ({
-      version: `RKDevTool ${dependencies.version ?? "0.16.0"} · Rust / WASM / WebUSB`,
+      version: `RKDevTool ${dependencies.version ?? packageInfo.version} · Rust / WASM / WebUSB`,
       platform_dir: "web",
       tool_path: "",
     }),

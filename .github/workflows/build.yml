@@ -125,6 +125,19 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Read release notes (tag)
+        if: github.ref_type == 'tag'
+        id: release-notes
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from 'node:fs';
+          import { randomUUID } from 'node:crypto';
+          const notes = readFileSync(`docs/releases/${process.env.GITHUB_REF_NAME}.md`, 'utf8');
+          const delimiter = randomUUID();
+          appendFileSync(process.env.GITHUB_OUTPUT, `body<<${delimiter}\n${notes}\n${delimiter}\n`);
+          NODE
+
       - name: Prepare the CLI bundled with the desktop application
         run: node scripts/prepare-desktop-cli.mjs --target ${{ matrix.target }}
 
@@ -169,9 +182,9 @@ jobs:
           projectPath: apps/desktop
           tagName: v__VERSION__
           releaseName: RKDevTool v__VERSION__
-          releaseBody: See the assets to download this version and install.
+          releaseBody: ${{ steps.release-notes.outputs.body }}
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }} --config src-tauri/tauri.bundle.conf.json

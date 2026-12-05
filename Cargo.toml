@@ -13,7 +13,7 @@ default-members = ["apps/cli"]
 exclude = ["vendor/rockchiprs", "apps/desktop/src-tauri/bin"]
 
 [workspace.package]
-version = "0.16.0"
+version = "0.17.0-beta1"
 edition = "2021"
 authors = ["hiifong <f@f.style>"]
 repository = "https://github.com/hiifong/rkdevtool"

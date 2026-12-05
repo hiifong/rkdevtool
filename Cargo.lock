@@ -3318,7 +3318,7 @@ dependencies = [
 
 [[package]]
 name = "rkdevtool-cli"
-version = "0.16.0"
+version = "0.17.0-beta1"
 dependencies = [
  "clap",
  "dirs",
@@ -3332,7 +3332,7 @@ dependencies = [
 
 [[package]]
 name = "rkdevtool-core"
-version = "0.16.0"
+version = "0.17.0-beta1"
 dependencies = [
  "async-trait",
  "futures",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "rkdevtool-formats"
-version = "0.16.0"
+version = "0.17.0-beta1"
 dependencies = [
  "async-trait",
  "futures",
@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "rkdevtool-mcp"
-version = "0.16.0"
+version = "0.17.0-beta1"
 dependencies = [
  "async-trait",
  "axum",
@@ -3373,7 +3373,7 @@ dependencies = [
 
 [[package]]
 name = "rkdevtool-native"
-version = "0.16.0"
+version = "0.17.0-beta1"
 dependencies = [
  "async-trait",
  "futures",
@@ -3392,7 +3392,7 @@ dependencies = [
 
 [[package]]
 name = "rkdevtool-tauri"
-version = "0.16.0"
+version = "0.17.0-beta1"
 dependencies = [
  "rkdevtool-native",
  "serde",
@@ -3408,7 +3408,7 @@ dependencies = [
 
 [[package]]
 name = "rkdevtool-wasm"
-version = "0.16.0"
+version = "0.17.0-beta1"
 dependencies = [
  "async-trait",
  "js-sys",

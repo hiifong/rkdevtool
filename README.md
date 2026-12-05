@@ -10,7 +10,9 @@ Cross-platform Rockchip USB tools with a shared Rust flashing engine, desktop GU
 
 [Architecture / 架构](docs/architecture.md) · [CLI](docs/cli.md) · [WebUSB](docs/web.md) · [MCP](docs/mcp.md) · [Agent Skill](skills/rkdevtool/SKILL.md)
 
-The new adapters are available in the source workspace. / 新增入口请从当前源码构建。
+CLI and MCP are distributed as standalone release archives; desktop installers also include the CLI.
+
+CLI 和 MCP 提供独立发布包，桌面安装包内含 CLI。
 
 ## Screenshots / 界面预览
 
