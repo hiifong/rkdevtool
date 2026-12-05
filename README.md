@@ -38,7 +38,9 @@ Screenshots show the current WebUSB interface; the desktop app shares the same p
 
 A modern alternative to the official Windows-only RKDevTool, with real-time logs, device polling, and native builds for macOS, Windows, and Linux. Core flashing workflows are implemented directly in Rust through RockUSB.
 
-Open the [web application](https://rkdevtool.f.style) in a browser that supports WebUSB to flash without installing the desktop application. See [WebUSB requirements](docs/web.md) for browser and driver setup.
+The [web application](https://rkdevtool.f.style) currently supports macOS and Linux. Use a browser that supports WebUSB to flash without installing the desktop application. See [WebUSB requirements](docs/web.md) for browser and driver setup.
+
+On Windows, the official Rockusb driver cannot be used by browser WebUSB. Trying the web application requires manually rebinding the device to a WebUSB-compatible driver such as WinUSB. **This is not recommended**: changing the binding affects access by official Rockchip tools and the native desktop/CLI/MCP versions, and their use requires restoring the official Rockusb driver. Windows users should use the desktop application or CLI with the official driver.
 
 ### Features
 
@@ -123,13 +125,29 @@ Get installers from [Releases](https://github.com/hiifong/rkdevtool/releases):
 - [Rust](https://rustup.rs/) 1.94+ (stable)
 - Desktop only: [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
-**Windows Rockusb driver**
+**Windows Rockusb driver (native desktop / CLI / MCP)**
 
-Windows requires the official Rockchip `Rockusb` driver for device discovery and
-flashing. Install it with Rockchip's DriverAssistant / official RKDevTool package,
+The native desktop, CLI and MCP versions on Windows require the official Rockchip
+`Rockusb` driver for device discovery and flashing. Install it with Rockchip's DriverAssistant / official RKDevTool package,
 then unplug and reconnect the board or re-enter Maskrom mode. In Device Manager,
 the board should be bound to the Rockchip Rockusb driver rather than an unknown,
 ADB, or generic WinUSB device. RKDevTool does not install or bundle this driver.
+
+<a id="windows-webusb-en"></a>
+
+**Try the WASM web application on Windows (not recommended)**
+
+This is an experimental setup, outside the currently supported macOS/Linux web platforms. Keep the official Rockusb driver and use the desktop app or CLI unless you specifically need to try WebUSB. Changing browser permissions alone cannot make the official driver compatible with WebUSB.
+
+1. Close RKDevTool desktop/CLI/MCP, official Rockchip tools and other browser tabs using the board. Connect the board in Maskrom mode with a USB data cable, and note its hardware ID in Device Manager. Rockchip's vendor ID is `VID_2207`; also check the product/interface ID to identify the exact board.
+2. Download [Zadig from its official website](https://zadig.akeo.ie/) and run it with administrator privileges. Choose **Options → List All Devices**, then select the board's Rockusb device/interface and verify its USB ID. Only change the intended board interface; do not select a USB hub, keyboard, mouse or composite parent.
+3. Select **WinUSB** as the target driver and click **Replace Driver** (or **Install Driver**, depending on the current binding). Reconnect the board after installation, and confirm its driver details show `WinUSB.sys`.
+4. Open the [web application](https://rkdevtool.f.style) in a current Chrome or Edge browser. Click **Connect device**, select the board and authorize it. Browser authorization and driver installation are separate steps.
+5. Switching between Maskrom and Loader can expose a different USB identity. If that identity still uses Rockusb, repeat the driver setup for that board identity, then click **Connect device / Connect Loader** and authorize the same board again. If RAM Loader transfer has completed, reconnect to confirm readiness instead of downloading it again.
+
+**Restore the official driver:** close the web page, then use Device Manager's **Update driver → Browse my computer for drivers → Let me pick from a list of available drivers** to select the official Rockchip Rockusb driver. If it is unavailable, reinstall the board vendor's official DriverAssistant package and select its Rockusb driver. Reconnect the board and confirm `Rockusb.sys` before using official tools or the native desktop/CLI/MCP versions. Restore each USB identity whose binding you changed.
+
+Driver references: [Zadig user guide](https://github.com/pbatard/libwdi/wiki/Zadig) · [Chrome WebUSB documentation](https://developer.chrome.com/docs/capabilities/usb).
 
 Linux desktop extras (CLI/MCP do not require WebKit):
 
@@ -224,7 +242,9 @@ macOS signing & notarization secrets:
 
 相比官方仅支持 Windows 的工具，RKDevTool 提供 macOS / Linux 原生版本、实时日志输出与现代界面。核心烧录流程已直接通过 Rust/RockUSB 实现。
 
-使用支持 WebUSB 的浏览器访问[网页版](https://rkdevtool.f.style)，无需安装桌面应用即可烧录。浏览器及驱动要求见 [WebUSB 文档](docs/web.md)。
+WASM [网页版](https://rkdevtool.f.style)当前仅支持 macOS 和 Linux，使用支持 WebUSB 的浏览器即可烧录，无需安装桌面应用。浏览器及驱动要求见 [WebUSB 文档](docs/web.md)。
+
+Windows 上的浏览器 WebUSB 无法使用官方 Rockusb 驱动。如需尝试网页版，需要自行将设备改绑为 WinUSB 等兼容 WebUSB 的驱动。**不推荐这样做**：更改驱动绑定会影响官方瑞芯微工具及原生桌面版、CLI、MCP 对设备的访问，使用这些工具时需要恢复官方 Rockusb 驱动。Windows 用户建议保留官方驱动，使用桌面版或 CLI。
 
 ### 功能
 
@@ -295,12 +315,28 @@ npm run dev:web
 - [Rust](https://rustup.rs/) 1.94+（stable）
 - 仅桌面端需要 [Tauri 前置条件](https://v2.tauri.app/start/prerequisites/)
 
-**Windows Rockusb 驱动**
+**Windows Rockusb 驱动（原生桌面版 / CLI / MCP）**
 
-Windows 下必须安装瑞芯微官方 `Rockusb` 驱动，设备发现和烧录功能才能正常工作。
+Windows 下的原生桌面版、CLI 和 MCP 必须安装瑞芯微官方 `Rockusb` 驱动，设备发现和烧录功能才能正常工作。
 请使用瑞芯微 DriverAssistant 软件包安装驱动，然后重新插拔设备，
 或重新进入 Maskrom 模式。在设备管理器中，应确认设备已绑定 Rockchip Rockusb 驱动，
 而不是未知设备、ADB 驱动或通用 WinUSB 驱动。RKDevTool 不会自动安装或内置该驱动。
+
+<a id="windows-webusb-zh"></a>
+
+**在 Windows 上尝试 WASM 网页版（不推荐）**
+
+以下属于实验性使用方式，不在当前 macOS/Linux 网页版支持范围内。除非确实需要体验 WebUSB，建议保留官方 Rockusb 驱动，使用桌面版或 CLI。仅重新授权浏览器，无法让官方驱动兼容 WebUSB。
+
+1. 关闭占用开发板的 RKDevTool 桌面版、CLI、MCP、官方瑞芯微工具和其他网页。使用 USB 数据线将开发板连接为 Maskrom 模式，并在设备管理器中记录硬件 ID。瑞芯微厂商 ID 为 `VID_2207`，还需核对产品及接口 ID，确认是目标开发板。
+2. 从 [Zadig 官网](https://zadig.akeo.ie/)下载工具，以管理员权限运行。选择 **Options → List All Devices**，选中目标开发板的 Rockusb 设备或接口，核对 USB ID。只修改目标开发板接口，不要选择 USB Hub、键盘、鼠标或复合设备父节点。
+3. 将目标驱动选为 **WinUSB**，点击 **Replace Driver**（未安装驱动时可能显示 **Install Driver**）。安装完成后重新连接开发板，在驱动程序详细信息中确认显示 `WinUSB.sys`。
+4. 使用当前版本的 Chrome 或 Edge 打开[网页版](https://rkdevtool.f.style)，点击**连接设备**，选择并授权目标开发板。安装驱动和浏览器授权是两个独立步骤。
+5. Maskrom 与 Loader 切换可能产生不同的 USB 身份。如果新身份仍绑定 Rockusb，需要对该开发板身份重复上述驱动配置，再点击**连接设备 / 连接 Loader**重新授权同一块板子。若 RAM Loader 已发送完成，应重新连接以确认就绪，不要重复下载 Loader。
+
+**恢复官方驱动：**关闭网页，在设备管理器中选择目标设备，依次点击**更新驱动程序 → 浏览我的电脑以查找驱动程序 → 让我从计算机上的可用驱动程序列表中选取**，选择官方 Rockchip Rockusb 驱动。如果列表中没有，重新安装开发板厂商提供的官方 DriverAssistant 驱动包，再选择 Rockusb 驱动。重新连接开发板，确认驱动为 `Rockusb.sys` 后，再使用官方工具或原生桌面版、CLI、MCP。每个改绑过的 USB 身份都需要分别恢复。
+
+驱动操作参考：[Zadig 使用指南](https://github.com/pbatard/libwdi/wiki/Zadig) · [Chrome WebUSB 文档](https://developer.chrome.com/docs/capabilities/usb)。
 
 Linux 桌面端额外依赖（CLI/MCP 不需要 WebKit）：
 

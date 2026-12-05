@@ -7,6 +7,11 @@ export default {
     connectLoader: "Connect Loader",
     loaderConnectionRequired:
       "Loader was sent. Select the same board to connect and confirm readiness. You do not need to download Loader again.",
+    webSupportTitle: "Web edition: macOS and Linux supported",
+    webSupportDescription:
+      "On Windows, WebUSB requires rebinding the device to a driver such as WinUSB. This is not recommended: official tools and native apps require restoring the official Rockusb driver. Use the desktop app or CLI instead.",
+    windowsWebUsbGuide: "Windows setup guide",
+    downloadNative: "Download desktop / CLI",
     unsupported: "This feature is unavailable in this environment",
     chooseAgain: "choose again",
   },

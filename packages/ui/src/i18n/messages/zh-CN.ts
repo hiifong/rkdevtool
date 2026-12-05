@@ -7,6 +7,11 @@ export default {
     connectLoader: "连接 Loader",
     loaderConnectionRequired:
       "Loader 已发送。请选择同一块开发板，完成连接和就绪确认。无需重新下载 Loader。",
+    webSupportTitle: "网页版当前仅支持 macOS 和 Linux",
+    webSupportDescription:
+      "Windows 使用 WebUSB 需要自行将设备改绑为 WinUSB 等驱动，不推荐这样做；使用官方工具和原生应用时需恢复官方 Rockusb 驱动。建议 Windows 用户使用桌面版或 CLI。",
+    windowsWebUsbGuide: "Windows 尝试教程",
+    downloadNative: "下载桌面版 / CLI",
     unsupported: "当前运行环境不支持此功能",
     chooseAgain: "请重新选择",
   },

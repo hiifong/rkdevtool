@@ -9,6 +9,7 @@ import Sidebar from "./Sidebar.vue";
 import LogPanel from "./LogPanel.vue";
 import StatusBar from "./StatusBar.vue";
 import PageHeader from "./PageHeader.vue";
+import WebUsbNotice from "./WebUsbNotice.vue";
 import DownloadPage from "../pages/DownloadPage.vue";
 import UpgradePage from "../pages/UpgradePage.vue";
 import AdvancedPage from "../pages/AdvancedPage.vue";
@@ -69,6 +70,7 @@ const pageTitle = computed(() => {
       >
         <div class="main-area">
           <PageHeader :title="pageTitle" data-workspace-fixed />
+          <WebUsbNotice v-if="canConnect" data-workspace-fixed />
           <div
             class="page-content"
             :class="{ 'page-content--download': activePage === 'download' }"
