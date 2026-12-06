@@ -1,6 +1,7 @@
 import "../scripts/register-typescript.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { effect, stop } from "vue";
 import { createDesktopClient } from "../apps/desktop/src/client.ts";
 
 function fixture() {
@@ -55,4 +56,81 @@ test("native error objects become readable errors with their original code", asy
     message: "Firmware file is missing",
     code: "io",
   });
+});
+
+function toolFixture(initial) {
+  let info = initial;
+  let error;
+  const client = createDesktopClient({
+    async invoke(command) {
+      assert.equal(command, "get_tool_info");
+      if (error) throw error;
+      return info;
+    },
+    async listen() {
+      throw new Error("Tool discovery must not subscribe to USB events");
+    },
+  });
+  return {
+    client,
+    change(next) {
+      info = next;
+    },
+    fail(next) {
+      error = next;
+    },
+  };
+}
+
+const nativeToolInfo = {
+  version: "RKDevTool test",
+  platform_dir: "linux_arm64",
+  tool_path: "/resources/bin/linux_arm64/upgrade_tool",
+};
+
+test("compatibility commands remain disabled until the native tool is confirmed available", async () => {
+  const f = toolFixture({ ...nativeToolInfo, legacy_available: true });
+  assert.equal(f.client.capabilities.legacyTools, false);
+  const info = await f.client.getToolInfo();
+  assert.equal(info.legacy_available, true);
+  assert.equal(f.client.capabilities.legacyTools, true);
+});
+
+test("missing tools or an omitted availability field disable compatibility commands", async () => {
+  const f = toolFixture({ ...nativeToolInfo, legacy_available: true });
+  await f.client.getToolInfo();
+  for (const info of [{ ...nativeToolInfo, legacy_available: false }, nativeToolInfo]) {
+    f.change(info);
+    await f.client.getToolInfo();
+    assert.equal(f.client.capabilities.legacyTools, false);
+  }
+});
+
+test("failed tool discovery never leaves compatibility commands enabled", async () => {
+  for (const wasAvailable of [false, true]) {
+    const f = toolFixture({ ...nativeToolInfo, legacy_available: true });
+    if (wasAvailable) await f.client.getToolInfo();
+    f.fail({ code: "io", message: "Tool metadata is unavailable" });
+    await assert.rejects(f.client.getToolInfo(), {
+      code: "io",
+      message: "Tool metadata is unavailable",
+    });
+    assert.equal(f.client.capabilities.legacyTools, false);
+  }
+});
+
+test("views holding the capability object react when tool availability changes", async () => {
+  const f = toolFixture({ ...nativeToolInfo, legacy_available: true });
+  const capabilities = f.client.capabilities;
+  const enabled = [];
+  const render = effect(() => enabled.push(capabilities.legacyTools));
+  try {
+    await f.client.getToolInfo();
+    f.change({ ...nativeToolInfo, legacy_available: false });
+    await f.client.getToolInfo();
+    assert.equal(f.client.capabilities, capabilities);
+    assert.deepEqual(enabled, [false, true, false]);
+  } finally {
+    stop(render);
+  }
 });

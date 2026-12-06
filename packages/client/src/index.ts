@@ -14,6 +14,7 @@ export interface ToolInfo {
   version: string;
   platform_dir: string;
   tool_path: string;
+  legacy_available?: boolean;
 }
 export interface FirmwareInfo {
   format: string;

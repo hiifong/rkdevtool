@@ -98,6 +98,41 @@ test("single-target staging copies the matching executable without invoking lipo
   }
 });
 
+test("native Linux ARM64 builds stage an ARM64 CLI and omit incompatible vendor resources", () => {
+  const root = mkdtempSync(join(tmpdir(), "rkdevtool-cli-arm64-"));
+  try {
+    const target = "aarch64-unknown-linux-gnu";
+    const plan = prepareDesktopCli(
+      { binariesDirectory: join(root, "binaries") },
+      (program, args) => {
+        if (program === "rustc") return `host: ${target}\n`;
+        if (program === "cargo" && args[0] === "metadata")
+          return JSON.stringify({ target_directory: join(root, "target") });
+        assert.equal(program, "cargo");
+        assert.equal(args[0], "build");
+        assert.equal(args[args.indexOf("--target") + 1], target);
+        const output = join(
+          args[args.indexOf("--target-dir") + 1],
+          target,
+          "release",
+          "rkdevtool-cli",
+        );
+        mkdirSync(dirname(output), { recursive: true });
+        writeFileSync(output, "native ARM64 CLI");
+      },
+    );
+    assert.equal(plan.destination, join(root, "binaries", `rkdevtool-cli-${target}`));
+    assert.equal(readFileSync(plan.destination, "utf8"), "native ARM64 CLI");
+    const config = JSON.parse(readFileSync(plan.bundleConfig, "utf8"));
+    assert.deepEqual(config.bundle.targets, ["appimage", "deb"]);
+    assert.deepEqual(config.bundle.externalBin, ["binaries/rkdevtool-cli"]);
+    assert.deepEqual(config.bundle.resources, []);
+    if (process.platform !== "win32") assert.equal(statSync(plan.destination).mode & 0o777, 0o755);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("CLI compilation is isolated from the application output that Tauri owns", () => {
   const root = mkdtempSync(join(tmpdir(), "rkdevtool-cli-isolation-"));
   try {

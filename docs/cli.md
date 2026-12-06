@@ -5,16 +5,46 @@ application. Building it does not require Tauri or a system webview.
 
 ## Standalone downloads
 
-Download `rkdevtool-cli-<target>.tar.gz` from
+Download `rkdevtool-cli_<version>_<target>.tar.gz` from
 [Releases](https://github.com/hiifong/rkdevtool/releases). Each archive contains
 `rkdevtool-cli` and `rkdevtool-mcp` (`.exe` on Windows).
 
-| Platform            | Target                     |
-| ------------------- | -------------------------- |
-| macOS Apple Silicon | `aarch64-apple-darwin`     |
-| macOS Intel         | `x86_64-apple-darwin`      |
-| Windows x64         | `x86_64-pc-windows-msvc`   |
-| Linux x64           | `x86_64-unknown-linux-gnu` |
+| Platform            | Target                      |
+| ------------------- | --------------------------- |
+| macOS Apple Silicon | `aarch64-apple-darwin`      |
+| macOS Intel         | `x86_64-apple-darwin`       |
+| Windows x64         | `x86_64-pc-windows-msvc`    |
+| Linux x64           | `x86_64-unknown-linux-gnu`  |
+| Linux ARM64         | `aarch64-unknown-linux-gnu` |
+
+For example, `rkdevtool-cli_0.17.0-beta1_aarch64-apple-darwin.tar.gz` is the
+Apple Silicon archive for version `0.17.0-beta1`. The version is read from the
+Rust CLI package during packaging.
+
+The Linux ARM64 archive is `rkdevtool-cli_<version>_aarch64-unknown-linux-gnu.tar.gz`
+and includes native ARM64 CLI and MCP executables. Linux binaries are built on
+Ubuntu 22.04 for both architectures. CLI/MCP need no desktop or WebKit packages;
+USB permissions still require the [udev rules](../README.md#development).
+
+### macOS signing and Gatekeeper
+
+macOS tag builds sign both standalone executables with Developer ID Application,
+Hardened Runtime and a secure timestamp, then require Apple notarization before
+packaging them. Both Apple Silicon and Intel archives follow this process; branch
+artifacts are signed but are not notarized.
+
+Standalone executables cannot have a notarization ticket stapled to them, so
+Gatekeeper may need an internet connection to verify their tickets on first use.
+See [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
+
+The original `v0.17.0-beta1` standalone macOS archives only have compiler-generated
+ad-hoc signatures and can be blocked before the CLI starts. They need to be
+replaced by signed and notarized builds. If you have the signed and notarized
+desktop release installed, you can use its bundled CLI in the meantime:
+
+```sh
+/Applications/rkdevtool.app/Contents/MacOS/rkdevtool-cli --help
+```
 
 ## Build from source
 
@@ -45,12 +75,18 @@ Build a desktop installer with its matching CLI from the repository root:
 ```sh
 npm run bundle:desktop
 npm run bundle:desktop -- --target universal-apple-darwin
+# On an ARM64 Linux host:
+npm run bundle:desktop -- --target aarch64-unknown-linux-gnu
 ```
 
 The wrapper compiles the CLI for the same Rust target and passes
 `tauri.bundle.conf.json` to Tauri. The universal macOS target requires both
 `aarch64-apple-darwin` and `x86_64-apple-darwin` Rust targets and combines them with
 `lipo`. Ordinary desktop development and Cargo checks do not need a prebuilt CLI.
+Linux ARM64 builds automatically select `tauri.linux-arm64.conf.json`, include
+the ARM64 CLI, and produce `.deb` and `.AppImage` packages. The repository has
+no ARM64 `upgrade_tool`, so these bundles omit incompatible vendor binaries;
+the Rust flashing engine and CLI/MCP do not depend on them.
 
 ## Target selection and progress
 

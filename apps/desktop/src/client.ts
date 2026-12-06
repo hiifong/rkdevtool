@@ -1,8 +1,10 @@
+import { reactive } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   ActionParams,
   AppClient,
+  ClientCapabilities,
   CurrentStorageInfo,
   DeviceSnapshot,
   FirmwareInfo,
@@ -83,6 +85,14 @@ function hex(bytes: number[]): string {
 
 /** All desktop IPC is contained in this adapter. */
 export function createDesktopClient(ipc: DesktopIpc = defaultIpc): AppClient {
+  const capabilities = reactive<ClientCapabilities>({
+    connect: false,
+    directoryExtraction: true,
+    exportImage: true,
+    legacyTools: false,
+    appUpdates: true,
+    nativePaths: true,
+  });
   const call = <T>(command: string, args?: Record<string, unknown>) =>
     callIpc<T>(ipc, command, args);
   let observedSnapshot: DeviceSnapshot | undefined;
@@ -190,16 +200,18 @@ export function createDesktopClient(ipc: DesktopIpc = defaultIpc): AppClient {
     throw new Error(`Unsupported action: ${action}`);
   }
   return {
-    capabilities: {
-      connect: false,
-      directoryExtraction: true,
-      exportImage: true,
-      legacyTools: true,
-      appUpdates: true,
-      nativePaths: true,
-    },
+    capabilities,
     connect: async () => {},
-    getToolInfo: () => call<ToolInfo>("get_tool_info"),
+    getToolInfo: async () => {
+      try {
+        const info = await call<ToolInfo>("get_tool_info");
+        capabilities.legacyTools = info.legacy_available === true;
+        return info;
+      } catch (error) {
+        capabilities.legacyTools = false;
+        throw error;
+      }
+    },
     listDevices: async () => observe(await call<DeviceSnapshot>("get_device_snapshot")),
     selectDevice: async (locationId) =>
       observe(await call<DeviceSnapshot>("select_device", { locationId })),

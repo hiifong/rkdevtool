@@ -15,6 +15,7 @@ struct ToolInfo {
     version: String,
     platform_dir: String,
     tool_path: String,
+    legacy_available: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -27,12 +28,17 @@ struct ToolLogEvent {
 }
 
 fn platform_directory() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "mac"
-    } else if cfg!(target_os = "windows") {
-        "windows_x86-64"
-    } else {
-        "linux_x86-64"
+    platform_directory_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn platform_directory_for(os: &str, arch: &str) -> &'static str {
+    match (os, arch) {
+        ("macos", "aarch64" | "x86_64") => "mac",
+        ("windows", "x86_64") => "windows_x86-64",
+        ("linux", "x86_64") => "linux_x86-64",
+        ("linux", "aarch64") => "linux_arm64",
+        // Missing optional tools must never fall back to another architecture.
+        _ => "unsupported",
     }
 }
 
@@ -51,12 +57,13 @@ fn legacy_tool(app: &AppHandle) -> LegacyTool {
 }
 
 #[tauri::command]
-fn get_tool_info(app: AppHandle) -> ToolInfo {
-    let tool = legacy_tool(&app);
+async fn get_tool_info(app: AppHandle) -> ToolInfo {
+    let tool = legacy_tool(&app).info().await;
     ToolInfo {
         version: format!("RKDevTool {} · Rust / RockUSB", env!("CARGO_PKG_VERSION")),
         platform_dir: platform_directory().into(),
-        tool_path: tool.executable_path().to_string_lossy().into_owned(),
+        tool_path: tool.tool_path.to_string_lossy().into_owned(),
+        legacy_available: tool.available,
     }
 }
 
@@ -367,6 +374,36 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("Failed to run RKDevTool desktop application");
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_tool_directories_match_supported_host_architectures() {
+        for (os, arch, expected) in [
+            ("macos", "aarch64", "mac"),
+            ("macos", "x86_64", "mac"),
+            ("windows", "x86_64", "windows_x86-64"),
+            ("linux", "x86_64", "linux_x86-64"),
+            ("linux", "aarch64", "linux_arm64"),
+        ] {
+            assert_eq!(platform_directory_for(os, arch), expected);
+        }
+    }
+
+    #[test]
+    fn unsupported_hosts_do_not_select_an_x86_tool() {
+        for (os, arch) in [
+            ("linux", "arm"),
+            ("linux", "riscv64"),
+            ("windows", "aarch64"),
+            ("freebsd", "x86_64"),
+        ] {
+            assert_eq!(platform_directory_for(os, arch), "unsupported");
+        }
+    }
 }
 
 #[cfg(test)]

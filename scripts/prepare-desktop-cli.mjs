@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 export const bundleConfig = join(root, "apps/desktop/src-tauri/tauri.bundle.conf.json");
+const linuxArm64BundleConfig = join(root, "apps/desktop/src-tauri/tauri.linux-arm64.conf.json");
 
 export function desktopCliPlan({
   target,
@@ -27,6 +28,7 @@ export function desktopCliPlan({
   );
   return {
     targets,
+    bundleConfig: target === "aarch64-unknown-linux-gnu" ? linuxArm64BundleConfig : bundleConfig,
     buildDirectory,
     sources,
     sidecars: targets.map((triple, index) => ({

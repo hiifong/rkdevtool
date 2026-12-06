@@ -10,9 +10,9 @@ Cross-platform Rockchip USB tools with a shared Rust flashing engine, desktop GU
 
 [Architecture / 架构](docs/architecture.md) · [CLI](docs/cli.md) · [WebUSB](docs/web.md) · [MCP](docs/mcp.md) · [Agent Skill](skills/rkdevtool/SKILL.md)
 
-CLI/MCP archives are named `rkdevtool-cli-<target>.tar.gz`; desktop installers also include the CLI.
+CLI/MCP archives are named `rkdevtool-cli_<version>_<target>.tar.gz`; desktop installers also include the CLI.
 
-CLI/MCP 命令行发布包统一命名为 `rkdevtool-cli-<target>.tar.gz`，桌面安装包内含 CLI。
+CLI/MCP 命令行发布包统一命名为 `rkdevtool-cli_<version>_<target>.tar.gz`，桌面安装包内含 CLI。
 
 ## Screenshots / 界面预览
 
@@ -71,6 +71,10 @@ Only a small compatibility surface still launches the official `upgrade_tool`:
 
 Only these desktop compatibility commands require the bundled binary. Normal startup and flashing use Rust directly; a missing compatibility binary does not prevent native workflows. Browser, CLI and MCP flashing do not invoke it.
 
+Linux ARM64 supports all Rust workflows. The repository currently has no ARM64
+`upgrade_tool`, so the four compatibility-only commands above are unavailable
+in ARM64 desktop packages; incompatible x86-64 tools are not bundled or used.
+
 ### Workspace and independent entry points
 
 | Package             | Responsibility                                                                |
@@ -109,11 +113,15 @@ within the intended target scope to execute authorized operations.
 
 Get installers from [Releases](https://github.com/hiifong/rkdevtool/releases):
 
-| Platform | Format                                 |
-| -------- | -------------------------------------- |
-| macOS    | `.dmg` (Universal, signed + notarized) |
-| Windows  | `.exe` (NSIS installer)                |
-| Linux    | `.AppImage` / `.deb`                   |
+| Platform             | Format                                 |
+| -------------------- | -------------------------------------- |
+| macOS                | `.dmg` (Universal, signed + notarized) |
+| Windows              | `.exe` (NSIS installer)                |
+| Linux x86-64 / ARM64 | `.AppImage` / `.deb`                   |
+
+Linux ARM64 command-line downloads use `rkdevtool-cli_<version>_aarch64-unknown-linux-gnu.tar.gz`
+and include both CLI and MCP. ARM64 desktop installers bundle the matching CLI.
+Both Linux architectures are built natively on Ubuntu 22.04.
 
 > CI Artifacts from `main` branch pushes are for development only. **macOS artifacts are not notarized** and cannot be opened by double-click. Use Release builds for distribution.
 
@@ -275,6 +283,9 @@ Windows 上的浏览器 WebUSB 无法使用官方 Rockusb 驱动。如需尝试�
 
 只有上述桌面兼容命令需要官方二进制。正常启动与烧录直接使用 Rust；缺少兼容工具不影响原生流程。CLI、MCP 和网页版的烧录均不调用它。
 
+Linux ARM64 支持全部 Rust 实现的流程。仓库当前没有 ARM64 版 `upgrade_tool`，
+因此 ARM64 桌面包暂不提供上述四个兼容操作，也不会打包或调用不兼容的 x86-64 工具。
+
 ### 工程结构与独立运行
 
 工程分为格式解析、可移植烧录核心、原生平台服务和 CLI/Tauri/WASM/MCP 适配器共七个 Rust crate。共享 Vue 页面位于 `packages/ui`，平台能力与客户端契约位于 `packages/client`。核心不依赖 Tauri、Tokio、原生 USB 或文件系统，详见[架构文档](docs/architecture.md)。
@@ -299,11 +310,15 @@ npm run dev:web
 
 在 [Releases](https://github.com/hiifong/rkdevtool/releases) 获取安装包：
 
-| 平台    | 格式                               |
-| ------- | ---------------------------------- |
-| macOS   | `.dmg`（Universal，已签名 + 公证） |
-| Windows | `.exe`（NSIS 安装包）              |
-| Linux   | `.AppImage` / `.deb`               |
+| 平台                 | 格式                               |
+| -------------------- | ---------------------------------- |
+| macOS                | `.dmg`（Universal，已签名 + 公证） |
+| Windows              | `.exe`（NSIS 安装包）              |
+| Linux x86-64 / ARM64 | `.AppImage` / `.deb`               |
+
+Linux ARM64 命令行包为 `rkdevtool-cli_<version>_aarch64-unknown-linux-gnu.tar.gz`，
+内含原生 ARM64 CLI 和 MCP；桌面安装包也内置同架构 CLI。
+Linux 的两种架构均在 Ubuntu 22.04 上原生构建。
 
 > push `main` 分支的 CI Artifacts 仅供开发测试，**macOS 未公证，无法直接双击打开**。请从 Release 下载正式版。
 

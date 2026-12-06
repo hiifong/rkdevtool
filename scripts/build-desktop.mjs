@@ -6,9 +6,9 @@ import { buildOptions, bundleConfig, prepareDesktopCli } from "./prepare-desktop
 const args = process.argv.slice(2);
 const help = args.includes("--help") || args.includes("-h");
 try {
-  if (!help) prepareDesktopCli(buildOptions(args));
+  const config = help ? bundleConfig : prepareDesktopCli(buildOptions(args)).bundleConfig;
   const cli = fileURLToPath(new URL("../node_modules/@tauri-apps/cli/tauri.js", import.meta.url));
-  const result = spawnSync(process.execPath, [cli, "build", "--config", bundleConfig, ...args], {
+  const result = spawnSync(process.execPath, [cli, "build", "--config", config, ...args], {
     cwd: fileURLToPath(new URL("../apps/desktop", import.meta.url)),
     stdio: "inherit",
   });
