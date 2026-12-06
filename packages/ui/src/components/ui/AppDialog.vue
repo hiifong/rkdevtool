@@ -123,7 +123,7 @@ onUnmounted(() => {
   border-radius: 16px;
   background: var(--color-surface);
   color: var(--color-text-primary);
-  box-shadow: 0 24px 72px rgba(15, 23, 42, 0.2);
+  box-shadow: 0 24px 72px var(--color-dialog-shadow);
   overflow: hidden;
 }
 
@@ -133,7 +133,7 @@ onUnmounted(() => {
 }
 
 .app-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.32);
+  background: var(--color-backdrop);
 }
 
 .app-dialog__header {

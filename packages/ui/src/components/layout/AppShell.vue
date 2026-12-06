@@ -17,6 +17,8 @@ import AppButton from "../ui/AppButton.vue";
 import AppDialog from "../ui/AppDialog.vue";
 import { useI18n } from "../../i18n";
 
+defineProps<{ guideHref?: string }>();
+
 const state = provideAppState();
 const { currentMessage, close: closeDialog } = provideAppDialog();
 const { activePage, connectionRequest, busy } = state;
@@ -60,7 +62,7 @@ const pageTitle = computed(() => {
 <template>
   <div class="app-shell">
     <div class="app-body">
-      <Sidebar :active-page="activePage" @navigate="activePage = $event" />
+      <Sidebar :active-page="activePage" :guide-href="guideHref" @navigate="activePage = $event" />
 
       <div
         ref="workspaceRef"

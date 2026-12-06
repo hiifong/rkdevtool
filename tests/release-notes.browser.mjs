@@ -3,6 +3,7 @@
 import { createApp, h, nextTick } from "vue";
 import { configureRuntime } from "@rkdevtool/client";
 import { createAppI18n } from "../packages/ui/src/i18n/index.ts";
+import { createAppTheme } from "../packages/ui/src/composables/useTheme.ts";
 import { renderReleaseNotes } from "../packages/ui/src/utils/releaseNotes.ts";
 import UpdateDialog from "../packages/ui/src/components/ui/UpdateDialog.vue";
 import Sidebar from "../packages/ui/src/components/layout/Sidebar.vue";
@@ -26,7 +27,9 @@ function mount(component, props) {
   const host = document.createElement("div");
   document.body.append(host);
   const i18n = createAppI18n({ locale: "en", storage: null, document: null });
-  const app = createApp(component, props).use(i18n);
+  const app = createApp(component, props)
+    .use(i18n)
+    .use(createAppTheme({ storage: null, document: null, media: null }));
   app.mount(host);
   return {
     host,

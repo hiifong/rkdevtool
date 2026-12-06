@@ -42,12 +42,12 @@ defineProps<{
 }
 
 .app-btn--primary {
-  background: var(--color-primary);
+  background: var(--color-primary-fill);
   color: #fff;
 }
 
 .app-btn--primary:hover:not(:disabled) {
-  background: var(--color-primary-hover);
+  background: var(--color-primary-fill-hover);
 }
 
 .app-btn--secondary {

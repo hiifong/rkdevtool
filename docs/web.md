@@ -2,6 +2,12 @@
 
 Open the hosted application at [rkdevtool.f.style](https://rkdevtool.f.style).
 
+For step-by-step device connection and flashing instructions, open **User guide**
+in the web app sidebar or visit the [illustrated online guide](https://rkdevtool.f.style/guide/).
+The guide includes Chinese and English instructions, current interface screenshots,
+and troubleshooting. Its Markdown sources are available in
+[中文](web-guide.zh-CN.md) and [English](web-guide.en.md).
+
 The web application uses the shared Vue pages and the same `rkdevtool-core`
 flash engine as the native applications. `rkdevtool-wasm` executes the vendor's
 RockUSB protocol steps; the TypeScript bridge provides browser USB transfers.
@@ -25,6 +31,9 @@ npm run dev:web
 
 Open `http://localhost:1422`. `dev:web` builds WASM before starting Vite. For a
 static deployment, run `npm run build:web` and serve `apps/web/dist` over HTTPS.
+The same build produces `guide/index.html`; deploy the complete output directory
+to include the tutorial and its bundled screenshots. The tutorial runs independently
+of the device application and does not initialize WebUSB or a WASM Worker.
 The generated JS and WASM assets under `apps/web/public/wasm` are build outputs.
 `wasm-pack` selects a wasm-bindgen tool matching the Cargo lockfile.
 

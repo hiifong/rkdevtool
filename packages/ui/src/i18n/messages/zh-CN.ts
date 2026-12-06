@@ -18,10 +18,28 @@ export default {
   app: {
     subtitle: "瑞芯微开发工具",
   },
+  theme: {
+    label: "主题",
+    light: "浅色主题",
+    dark: "深色主题",
+    system: "跟随系统",
+  },
   nav: {
     download: "下载镜像",
     upgrade: "升级固件",
     advanced: "高级功能",
+    guide: "使用教程",
+  },
+  guide: {
+    label: "在线文档",
+    back: "返回工具",
+    contents: "本页内容",
+    skip: "跳到教程正文",
+    quickUpgrade: "刷写完整固件",
+    quickDownload: "写入分区镜像",
+    imageHint: "点击图片查看大图",
+    source: "文档源码",
+    feedback: "反馈问题",
   },
   page: {
     download: "下载镜像",

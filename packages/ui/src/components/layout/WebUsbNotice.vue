@@ -48,7 +48,7 @@ const isWindows = /\bWindows\b/i.test(globalThis.navigator?.userAgent ?? "");
   padding: 8px 12px;
   border-left: 3px solid var(--color-warning);
   border-radius: var(--border-radius-sm);
-  background: #fffbeb;
+  background: var(--color-warning-light);
   color: var(--color-text-primary);
   font-size: 12px;
   line-height: 1.5;
@@ -58,7 +58,7 @@ const isWindows = /\bWindows\b/i.test(globalThis.navigator?.userAgent ?? "");
   flex: 0 0 18px;
   width: 18px;
   height: 18px;
-  color: #92400e;
+  color: var(--color-warning-text);
 }
 
 .webusb-notice__content {

@@ -7,6 +7,23 @@ import { runInNewContext } from "node:vm";
 // The regular test suite does not require a server or a browser.
 const base = process.env.RKDEVTOOL_WEB_URL;
 
+test("Vite serves the independent guide page and its module entry", { skip: !base }, async () => {
+  for (const path of ["/guide/", "/guide/index.html"]) {
+    const response = await fetch(new URL(path, base));
+    assert.equal(response.status, 200, `${path} must be served successfully`);
+    assert.match(response.headers.get("content-type"), /^text\/html/);
+    const html = await response.text();
+    assert.match(html, /<body\b[^>]*\bdata-rkdevtool-guide(?:\s|=|>)/);
+    assert.match(html, /<script\b[^>]*\bsrc=["']\/src\/guide\/main\.ts(?:\?[^"']*)?["']/);
+    assert.doesNotMatch(html, /<script\b[^>]*\bsrc=["']\/src\/main\.ts(?:\?[^"']*)?["']/);
+  }
+
+  const entry = await fetch(new URL("/src/guide/main.ts", base));
+  assert.equal(entry.status, 200, "the guide module must be served successfully");
+  assert.match(entry.headers.get("content-type"), /javascript/);
+  assert.match(await entry.text(), /["'][^"']*GuideApp\.vue(?:\?[^"']*)?["']/);
+});
+
 test(
   "Vite serves the actual WASM module without adding a public-asset import query",
   { skip: !base },

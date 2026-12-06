@@ -8,6 +8,8 @@ Cross-platform Rockchip USB tools with a shared Rust flashing engine, desktop GU
 
 **[Web App / 网页版](https://rkdevtool.f.style)**
 
+[Illustrated Web Guide / Web 图文教程](https://rkdevtool.f.style/guide/)
+
 [Architecture / 架构](docs/architecture.md) · [CLI](docs/cli.md) · [WebUSB](docs/web.md) · [MCP](docs/mcp.md) · [Agent Skill](skills/rkdevtool/SKILL.md)
 
 CLI/MCP archives are named `rkdevtool-cli_<version>_<target>.tar.gz`; desktop installers also include the CLI.
@@ -53,6 +55,7 @@ On Windows, the official Rockusb driver cannot be used by browser WebUSB. Trying
 - Auto-poll RockUSB devices; status bar shows Maskrom / Loader mode
 - Live log panel with in-place progress updates (`Download Image... (xx%)`)
 - Switch target device from the status bar when multiple devices are connected
+- Light, dark and system themes shared by the desktop and web apps, with the preference saved locally
 - After downloading a Loader, use **Partition table** to fill the download form from the device's GPT or Rockchip parameter. Existing image paths are preserved, and the form is saved locally.
 - CLI and MCP run independently of the GUI and system webview. CLI offers colored help, short aliases, JSON results and JSONL progress.
 - The browser application shares the Vue UI and Rust engine through WASM. Files stay in the browser and are read in bounded slices, including packages larger than 4 GiB.
@@ -265,6 +268,7 @@ Windows 上的浏览器 WebUSB 无法使用官方 Rockusb 驱动。如需尝试�
 - 自动轮询 RockUSB 设备，状态栏显示当前连接模式（Maskrom / Loader）
 - 实时日志面板，进度行原地刷新（`Download Image... (xx%)`）
 - 多设备时可在状态栏切换目标设备
+- 桌面版与网页版均支持浅色、深色和跟随系统主题，并自动保存主题偏好
 - 下载 Loader 后，点击**设备分区表**可将设备 GPT 或 Rockchip parameter 中的分区填入下载表单，保留已有镜像路径，并自动保存表单配置。
 - CLI 和 MCP 可独立运行，无需启动 GUI 或安装 WebView。CLI 提供彩色帮助、短别名、JSON 结果与 JSONL 进度。
 - 网页通过 WASM 复用同一 Rust 核心与 Vue 页面；固件在浏览器内分块读取，不上传固件，也不把大于 4 GiB 的包整体放进 WASM 内存。

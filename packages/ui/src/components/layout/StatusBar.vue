@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { getClient } from "@rkdevtool/client";
 import AppButton from "../ui/AppButton.vue";
+import ThemeSwitcher from "./ThemeSwitcher.vue";
 import { useAppState } from "../../composables/useAppState";
 import { useI18n } from "../../i18n";
 
@@ -55,9 +56,10 @@ function onSelect(event: Event) {
   <footer class="status-bar">
     <div class="status-bar__left">
       <span class="status-bar__dot" :style="{ background: dotColor }" />
-      <span class="status-bar__text">{{ statusLabel }}</span>
+      <span class="status-bar__text" :title="statusLabel">{{ statusLabel }}</span>
       <span v-if="busy" class="status-bar__busy">{{ t("status.busy") }}</span>
     </div>
+    <ThemeSwitcher class="status-bar__theme" />
     <AppButton
       v-if="canConnect"
       class="status-bar__connect"
@@ -92,15 +94,20 @@ function onSelect(event: Event) {
   border-top: 1px solid var(--color-border);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 16px;
+  gap: 16px;
+  padding: 0 16px 0 0;
   flex-shrink: 0;
 }
 
 .status-bar__left {
   display: flex;
+  flex: 0 0 var(--sidebar-width);
+  min-width: 0;
+  height: 100%;
   align-items: center;
   gap: 10px;
+  padding: 0 16px;
+  border-inline-end: 1px solid var(--color-border);
 }
 
 .status-bar__dot {
@@ -111,18 +118,29 @@ function onSelect(event: Event) {
 }
 
 .status-bar__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 14px;
   font-weight: 600;
   color: var(--color-text-primary);
 }
 
 .status-bar__busy {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 12px;
   color: var(--color-primary);
 }
 
+.status-bar__theme {
+  margin-inline-end: auto;
+}
+
 .status-bar__select {
-  min-width: 280px;
+  flex: 0 1 280px;
+  min-width: 160px;
+  max-width: 280px;
   height: 36px;
   padding: 0 10px;
   border-radius: var(--border-radius-md);
@@ -137,7 +155,6 @@ function onSelect(event: Event) {
 }
 
 .status-bar__connect {
-  margin-left: auto;
-  margin-right: 12px;
+  flex-shrink: 0;
 }
 </style>

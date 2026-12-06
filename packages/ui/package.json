@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/App.vue",
     "./i18n": "./src/i18n/index.ts",
+    "./theme": "./src/composables/useTheme.ts",
+    "./theme-switcher": "./src/components/layout/ThemeSwitcher.vue",
+    "./markdown": "./src/utils/markdown.ts",
     "./styles": "./src/styles/global.css"
   },
   "dependencies": {

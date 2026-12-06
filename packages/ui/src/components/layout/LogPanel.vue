@@ -203,7 +203,7 @@ onUnmounted(() => clearTimeout(copyFeedbackTimer));
 }
 
 .log-panel__feedback--error {
-  color: #b91c1c;
+  color: var(--color-danger-text);
 }
 
 .log-panel__clear,
@@ -262,12 +262,12 @@ onUnmounted(() => clearTimeout(copyFeedbackTimer));
 }
 
 .log-panel__content::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.35);
+  background: var(--color-scrollbar);
   border-radius: 4px;
 }
 
 .log-panel__content::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.55);
+  background: var(--color-scrollbar-hover);
 }
 
 .log-line {
@@ -284,7 +284,7 @@ onUnmounted(() => clearTimeout(copyFeedbackTimer));
 }
 
 .log-line--progress {
-  color: #92400e;
+  color: var(--color-warning-text);
   white-space: pre;
   overflow-wrap: normal;
   word-break: normal;
@@ -300,6 +300,6 @@ onUnmounted(() => clearTimeout(copyFeedbackTimer));
 }
 
 .log-line--error {
-  color: #b91c1c;
+  color: var(--color-danger-text);
 }
 </style>

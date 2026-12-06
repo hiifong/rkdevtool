@@ -18,10 +18,28 @@ export default {
   app: {
     subtitle: "Rockchip Development Tool",
   },
+  theme: {
+    label: "Theme",
+    light: "Light theme",
+    dark: "Dark theme",
+    system: "Follow system",
+  },
   nav: {
     download: "Download Image",
     upgrade: "Upgrade Firmware",
     advanced: "Advanced",
+    guide: "User guide",
+  },
+  guide: {
+    label: "Documentation",
+    back: "Back to app",
+    contents: "On this page",
+    skip: "Skip to guide content",
+    quickUpgrade: "Flash complete firmware",
+    quickDownload: "Write partition images",
+    imageHint: "Open image at full size",
+    source: "Documentation source",
+    feedback: "Report an issue",
   },
   page: {
     download: "Download Image",

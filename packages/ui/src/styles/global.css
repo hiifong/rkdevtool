@@ -30,6 +30,7 @@ select,
 textarea {
   font-family: inherit;
   font-size: inherit;
+  color: inherit;
 }
 
 button {
@@ -42,4 +43,9 @@ textarea:focus {
   outline: 2px solid var(--color-primary-light);
   outline-offset: 0;
   border-color: var(--color-primary);
+}
+
+:root[data-theme="dark"] :is(input, textarea)::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 1;
 }

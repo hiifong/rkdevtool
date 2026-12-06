@@ -11,6 +11,7 @@ import packageJson from "../../../package.json";
 
 defineProps<{
   activePage: PageId;
+  guideHref?: string;
 }>();
 
 const emit = defineEmits<{ navigate: [page: PageId] }>();
@@ -113,6 +114,30 @@ onMounted(async () => {
         </svg>
         <span>{{ item.label }}</span>
       </button>
+      <a
+        v-if="guideHref"
+        class="sidebar__nav-item sidebar__guide"
+        :href="guideHref"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <svg
+          class="sidebar__nav-icon"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path
+            d="M12 5.5C9 3.5 5.5 3.5 3 4.5v15c2.5-1 6-1 9 1 3-2 6.5-2 9-1v-15c-2.5-1-6-1-9 1Z"
+          />
+          <path d="M12 5.5v15" />
+        </svg>
+        <span>{{ t("nav.guide") }}</span>
+      </a>
     </nav>
 
     <div class="sidebar__spacer" />
@@ -225,6 +250,15 @@ onMounted(async () => {
   background: var(--color-sidebar-hover);
 }
 
+.sidebar__guide {
+  text-decoration: none;
+}
+
+.sidebar__guide:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 .sidebar__nav-item--active {
   background: var(--color-sidebar-active);
   color: var(--color-primary);
@@ -260,7 +294,7 @@ onMounted(async () => {
   height: 28px;
   padding: 0 10px;
   border-radius: 6px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
+  border: 1px solid var(--color-border-strong);
   background: transparent;
   color: var(--color-text-secondary);
   font-size: 12px;
@@ -295,7 +329,7 @@ onMounted(async () => {
   height: 28px;
   padding: 0 10px;
   border-radius: 6px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
+  border: 1px solid var(--color-border-strong);
   background: transparent;
   color: var(--color-text-secondary);
   font-size: 12px;

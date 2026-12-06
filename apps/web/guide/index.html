@@ -1,0 +1,39 @@
+<!-- @format -->
+
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: light;
+        background: #f1f5f9;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        background: #0b1220;
+      }
+    </style>
+    <script id="theme-init">
+      (() => {
+        let preference = "system";
+        try {
+          preference = localStorage.getItem("rkdevtool-theme") || "system";
+        } catch {}
+        let dark = preference === "dark";
+        if (preference !== "light" && preference !== "dark") {
+          try {
+            dark = matchMedia("(prefers-color-scheme: dark)").matches;
+          } catch {}
+        }
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
+    <title>User Guide</title>
+  </head>
+  <body data-rkdevtool-guide>
+    <div id="app"></div>
+    <script type="module" src="/src/guide/main.ts"></script>
+  </body>
+</html>

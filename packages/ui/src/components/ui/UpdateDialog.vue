@@ -91,7 +91,7 @@ onUnmounted(async () => {
   border-radius: var(--border-radius-lg);
   background: var(--color-surface);
   color: var(--color-text-primary);
-  box-shadow: 0 24px 64px rgb(15 23 42 / 24%);
+  box-shadow: 0 24px 64px var(--color-update-dialog-shadow);
 }
 
 .update-dialog[open] {
@@ -100,7 +100,7 @@ onUnmounted(async () => {
 }
 
 .update-dialog::backdrop {
-  background: rgb(15 23 42 / 42%);
+  background: var(--color-update-backdrop);
 }
 
 .update-dialog__header {
