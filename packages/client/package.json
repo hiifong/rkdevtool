@@ -1,6 +1,6 @@
 {
   "name": "@rkdevtool/client",
-  "version": "0.17.0-beta1",
+  "version": "0.17.0-beta2",
   "private": true,
   "type": "module",
   "exports": ".\/src/index.ts"
