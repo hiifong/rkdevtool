@@ -1,0 +1,23 @@
+{
+  "name": "rkdevtool-wasm",
+  "type": "module",
+  "collaborators": [
+    "hiifong <f@f.style>"
+  ],
+  "description": "Browser File and WebUSB host adapter for the RKDevTool engine",
+  "version": "0.17.0-beta2",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hiifong/rkdevtool"
+  },
+  "files": [
+    "rkdevtool_wasm_bg.wasm",
+    "rkdevtool_wasm.js",
+    "rkdevtool_wasm.d.ts"
+  ],
+  "main": "rkdevtool_wasm.js",
+  "types": "rkdevtool_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
