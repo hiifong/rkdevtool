@@ -1,5 +1,5 @@
 import type { DialogOptions, PlatformServices } from "@rkdevtool/client";
-import { BrowserResources, type BrowserFileHandle } from "./resources";
+import type { BrowserResources, BrowserFileHandle } from "./resources";
 import packageInfo from "../package.json" with { type: "json" };
 
 interface FilePickerWindow {
@@ -24,6 +24,7 @@ function unsupported(): never {
 
 function pickFile(
   resources: BrowserResources,
+  options?: { allowEmpty?: boolean },
 ): Promise<ReturnType<BrowserResources["addInput"]> | null> {
   return new Promise((resolve, reject) => {
     const input = document.createElement("input");
@@ -36,7 +37,7 @@ function pickFile(
         return;
       }
       try {
-        resolve(resources.addInput(file));
+        resolve(resources.addInput(file, options));
       } catch (error) {
         reject(error);
       }
@@ -60,7 +61,7 @@ export function createBrowserPlatform(
         throw new Error("Only HTTP links can be opened");
       window.open(parsed.href, "_blank", "noopener,noreferrer");
     },
-    pickFile: () => pickFile(resources),
+    pickFile: (_title, options) => pickFile(resources, options),
     displayPath: (id) => resources.display(id, chooseAgain()),
     open: async (options) => {
       if (options.directory) return unsupported();

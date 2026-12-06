@@ -1,0 +1,22 @@
+[package]
+name = "rkdevtool-adb"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Bounded native ADB services shared by RKDevTool hosts."
+
+[dependencies]
+adb_client = { version = "4.0.1", default-features = false, features = ["usb"] }
+base64 = "0.23.1"
+crc32fast = "1.5"
+rand = { version = "0.10.4", default-features = false, features = ["thread_rng"] }
+rsa = { version = "0.10.0", default-features = false, features = ["encoding", "getrandom", "pkcs1v15"] }
+num-bigint = { version = "0.9.1", package = "num-bigint-dig", default-features = false }
+sha1 = { version = "0.11.0", default-features = false, features = ["oid"] }
+rusb = { version = "0.9.4", features = ["vendored"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "io-util", "fs", "macros", "time", "sync"] }

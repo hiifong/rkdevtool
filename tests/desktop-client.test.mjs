@@ -2,7 +2,7 @@ import "../scripts/register-typescript.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { effect, stop } from "vue";
-import { createDesktopClient } from "../apps/desktop/src/client.ts";
+const { createDesktopClient } = await import("../apps/desktop/src/client.ts");
 
 function fixture() {
   let current = { revision: 1, selected_device_id: "a", devices: [], busy: false };

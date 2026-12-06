@@ -14,6 +14,7 @@ import {
   BrowserUsbBridge,
   deviceSerial,
   hasRockusbBulkInterface,
+  isRockusbDevice,
   requestRockchipDevice,
   type UsbDevice,
   type UsbManager,
@@ -331,9 +332,7 @@ export function createBrowserClient(
   }
   async function refreshDevices(): Promise<DeviceSnapshot> {
     const current = ++scan;
-    const connected = (await usb().getDevices()).filter(
-      (device) => device.vendorId === 0x2207 && device.productId >> 8 !== 0,
-    );
+    const connected = (await usb().getDevices()).filter(isRockusbDevice);
     if (current !== scan) return snapshot();
     const pending = pendingMaskrom;
     if (pending && selected === pending.id) {
@@ -881,6 +880,8 @@ export function createBrowserClient(
         // Do not load WASM or await enumeration before the browser's picker;
         // requestDevice must retain the Connect button's user activation.
         const chosen = await (dependencies.requestDevice ?? requestRockchipDevice)(usb());
+        if (!isRockusbDevice(chosen))
+          throw new Error("The selected device has no compatible RockUSB interface");
         pendingMaskrom = undefined;
         await refreshDevices();
         const id = identity(chosen);

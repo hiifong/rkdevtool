@@ -1,5 +1,8 @@
+mod adb;
 mod state;
 
+use adb::{adb_cancel, adb_run, adb_save_screenshot, adb_terminal_input, AdbState};
+use rkdevtool_adb::AdbService;
 use std::path::PathBuf;
 
 use rkdevtool_native::{
@@ -351,6 +354,10 @@ pub fn run() {
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
             let state = DesktopState::new(NativeService::new(app.path().app_cache_dir()?));
+            app.manage(AdbState::new(AdbService::new(
+                std::env::current_exe()?,
+                app.path().app_data_dir()?.join("adb"),
+            )));
             app.manage(state.clone());
             start_events(app.handle().clone(), state.clone());
             let handle = app.handle().clone();
@@ -370,10 +377,28 @@ pub fn run() {
             native_run,
             parse_firmware,
             extract_firmware,
-            run_legacy
+            run_legacy,
+            adb_run,
+            adb_cancel,
+            adb_save_screenshot,
+            adb_terminal_input
         ])
-        .run(tauri::generate_context!())
-        .expect("Failed to run RKDevTool desktop application");
+        .build(tauri::generate_context!())
+        .expect("Failed to build RKDevTool desktop application")
+        .run(|app, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                // Tauri exits the process directly, bypassing async drops. This
+                // callback runs on the GUI thread while the Tokio workers remain
+                // available to cancel and reap our own ADB subprocesses. Waiting
+                // here also covers restarts, whose exit requests cannot be vetoed.
+                if let Some(adb) = app.try_state::<AdbState>() {
+                    tauri::async_runtime::block_on(adb.shutdown());
+                }
+            }
+        });
 }
 
 #[cfg(test)]

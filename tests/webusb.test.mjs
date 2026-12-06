@@ -1,8 +1,13 @@
 import "../scripts/register-typescript.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-const { BrowserUsbBridge, deviceSerial, hasRockusbBulkInterface } =
-  await import("../apps/web/src/usb.ts");
+const {
+  BrowserUsbBridge,
+  deviceSerial,
+  hasRockusbBulkInterface,
+  isRockusbDevice,
+  requestRockchipDevice,
+} = await import("../apps/web/src/usb.ts");
 
 function device(serialNumber) {
   const calls = [];
@@ -133,13 +138,83 @@ test("a composite device uses its vendor RockUSB interface instead of mass stora
 test("non-vendor bulk interfaces cannot be opened as RockUSB", async () => {
   const d = device();
   d.value.configuration.interfaces[0].alternate.interfaceClass = 8;
-  const bridge = new BrowserUsbBridge(usb([d.value]).manager, d.value);
-  await assert.rejects(bridge.open(), /No compatible RockUSB interface/);
+  assert.throws(
+    () => new BrowserUsbBridge(usb([d.value]).manager, d.value),
+    /No compatible RockUSB interface/,
+  );
   assert.equal(
     d.calls.some((call) => Array.isArray(call) && call[0] === "claim"),
     false,
   );
   assert.equal(d.value.opened, false);
+});
+
+test("ADB and fastboot devices are rejected before opening or closing their USB handles", async () => {
+  for (const interfaceProtocol of [0x01, 0x03]) {
+    const d = device();
+    Object.assign(d.value.configuration.interfaces[0].alternate, {
+      interfaceSubclass: 0x42,
+      interfaceProtocol,
+    });
+    d.value.opened = true;
+    assert.equal(isRockusbDevice(d.value), false);
+    assert.equal(hasRockusbBulkInterface(d.value), false);
+    assert.throws(
+      () => new BrowserUsbBridge(usb([d.value]).manager, d.value),
+      /No compatible RockUSB/,
+    );
+    await assert.rejects(
+      requestRockchipDevice({ requestDevice: async () => d.value }),
+      /no compatible RockUSB/,
+    );
+    assert.equal(d.value.opened, true);
+    assert.deepEqual(d.calls, []);
+  }
+});
+
+test("composite Android devices select only the actual RockUSB interface", async () => {
+  const d = device();
+  const vendor = d.value.configuration.interfaces[0];
+  vendor.interfaceNumber = 2;
+  Object.assign(vendor.alternate, { interfaceSubclass: 6, interfaceProtocol: 5 });
+  for (const [interfaceNumber, interfaceProtocol] of [
+    [0, 1],
+    [1, 3],
+  ]) {
+    const alternate = { ...vendor.alternate, interfaceSubclass: 0x42, interfaceProtocol };
+    d.value.configuration.interfaces.unshift({
+      interfaceNumber,
+      alternate,
+      alternates: [alternate],
+    });
+  }
+  assert.equal(isRockusbDevice(d.value), true);
+  const bridge = new BrowserUsbBridge(usb([d.value]).manager, d.value);
+  await bridge.open();
+  await bridge.writeBulk(new Uint8Array(31));
+  assert.deepEqual(
+    d.calls.filter((call) => Array.isArray(call) && call[0] === "claim"),
+    [["claim", 2]],
+  );
+  await bridge.close();
+});
+
+test("ADB permission objects cannot match a Loader reconnect even when serials agree", async () => {
+  const initial = device("same-board");
+  const adb = device("same-board");
+  Object.assign(adb.value.configuration.interfaces[0].alternate, {
+    interfaceSubclass: 0x42,
+    interfaceProtocol: 1,
+  });
+  const u = usb([initial.value]);
+  const bridge = new BrowserUsbBridge(u.manager, initial.value, {
+    reconnectTimeout: 10,
+    pollInterval: 1,
+  });
+  await bridge.open();
+  u.change([adb.value]);
+  await assert.rejects(bridge.reconnect(), { code: "reconnect_required" });
+  assert.deepEqual(adb.calls, []);
   await bridge.close();
 });
 

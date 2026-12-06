@@ -4,6 +4,7 @@ import { useAdvancedForm } from "./useAdvancedForm";
 import { useUpgradeForm } from "./useUpgradeForm";
 import type { DeviceState, LogEntry, LogLevel, PageId } from "../types/app";
 import type { DeviceSnapshot, RockusbDevice, ToolInfo } from "../types/tool";
+import type { AdbDevice } from "@rkdevtool/client";
 
 const APP_STATE_KEY: InjectionKey<ReturnType<typeof createAppState>> = Symbol("app-state");
 
@@ -38,6 +39,7 @@ export function createAppState() {
   const advancedForm = useAdvancedForm();
   const upgradeForm = useUpgradeForm();
   const activePage = ref<PageId>("download");
+  const adbDevice = ref<AdbDevice | null>(null);
   const deviceState = ref<DeviceState>("disconnected");
   const devices = ref<RockusbDevice[]>([]);
   const selectedDeviceId = ref<string | null>(null);
@@ -128,6 +130,7 @@ export function createAppState() {
     advancedForm,
     upgradeForm,
     activePage,
+    adbDevice,
     deviceState,
     devices,
     selectedDeviceId,

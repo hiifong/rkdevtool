@@ -11,6 +11,7 @@ used by CLI, desktop, browser WASM, and MCP.
 | `rkdevtool-formats` | Bounded random-access sources, RKFW/RKAF indexing, Loader/IDBlock/ECC, parameter/GPT and Android sparse formats              |
 | `rkdevtool-core`    | Device sessions, complete preflight, source/target-bound flash plans, execution, cancellation and structured events          |
 | `rkdevtool-native`  | OS USB transports, official Windows driver, files, cache, device locks, task services and isolated legacy-tool compatibility |
+| `rkdevtool-adb`     | Native direct-USB ADB, persistent authorization keys, bounded operation events and terminable worker services                |
 | `rkdevtool-cli`     | Arguments, short aliases, terminal/JSON/JSONL output and exit codes                                                          |
 | `rkdevtool-tauri`   | Desktop lifecycle, IPC, device snapshots and event forwarding                                                                |
 | `rkdevtool-wasm`    | WebUSB, browser file sources/sinks, local futures and JavaScript bindings                                                    |
@@ -21,11 +22,28 @@ The Rust dependency direction is:
 ```text
 CLI / Tauri / MCP -> native -> core -> formats
 Web UI -> WASM -------------> core -> formats
+CLI / Tauri -> adb -> adb_client (USB)
+Web UI -> browser ADB adapter -> WebUSB
 ```
 
 `rockusb` supplies the USB wire protocol, and `rockfile` supplies existing boot
 format primitives. Native and browser transports reuse the same protocol steps.
 Shared dependencies live under the repository-level `vendor/` directory.
+
+ADB is an independent capability. Native hosts use `adb_client` with direct USB
+or an existing loopback ADB server, and isolate blocking operations in a child
+of the current executable. Server selection binds the transport ID, serial and
+USB path; unambiguous serials can match a still-present direct USB target. The
+parent owns deadlines, cancellation, output staging and child cleanup. Browser
+ADB uses the Tango WebUSB libraries; native ADB dependencies never enter the
+portable firmware or WASM crates. The shared client contract and Vue ADB page
+cover device selection, streamed shell output, remote file browsing, push/pull,
+PNG screenshots and standard Android reboot targets. ADB selection never changes
+the RockUSB target. Authorization keys persist per host; no ADB server is required
+or automatically started. Web and server connections multiplex one terminal and
+one ordinary operation with independent cancellation; direct USB retains exclusive
+worker ownership. GUI screenshots are captured before local preview/editing and
+saved only after a destination is chosen.
 
 ## Portable boundary
 
@@ -125,7 +143,7 @@ Native IPC types generate `schemas/native.schema.json` and
 
 Run `npm run format` before committing and `npm run format:check` to verify the
 same rules used in CI. Prettier formats Vue, TypeScript, JavaScript, JSON, YAML
-and Markdown; rustfmt formats the seven workspace crates. Generated contracts
+and Markdown; rustfmt formats the eight workspace crates. Generated contracts
 use the same Prettier configuration. Submodules, build output and local scratch
 files are excluded.
 

@@ -11,7 +11,9 @@ const emit = defineEmits<{
   connect: [];
 }>();
 
-const { deviceState, devices, selectedDeviceId, deviceSelector, busy } = useAppState();
+const { deviceState, devices, selectedDeviceId, deviceSelector, busy, activePage, adbDevice } =
+  useAppState();
+const isAdb = computed(() => activePage.value === "adb");
 const selectedMissing = computed(
   () =>
     selectedDeviceId.value !== null &&
@@ -22,6 +24,7 @@ const needsReselection = computed(() => canConnect && selectedMissing.value && !
 const { t } = useI18n();
 
 const statusLabel = computed(() => {
+  if (isAdb.value) return t(adbDevice.value ? "adb.connected" : "adb.disconnected");
   if (needsReselection.value) return t("platform.reselectDevice");
   switch (deviceState.value) {
     case "connected":
@@ -34,6 +37,7 @@ const statusLabel = computed(() => {
 });
 
 const dotColor = computed(() => {
+  if (isAdb.value) return adbDevice.value ? "var(--color-success)" : "var(--color-danger)";
   switch (deviceState.value) {
     case "connected":
       return "var(--color-success)";
@@ -61,7 +65,7 @@ function onSelect(event: Event) {
     </div>
     <ThemeSwitcher class="status-bar__theme" />
     <AppButton
-      v-if="canConnect"
+      v-if="canConnect && !isAdb"
       class="status-bar__connect"
       size="sm"
       :disabled="busy"
@@ -70,6 +74,7 @@ function onSelect(event: Event) {
       {{ t(needsReselection ? "platform.reconnect" : "platform.connect") }}
     </AppButton>
     <select
+      v-if="!isAdb"
       class="status-bar__select"
       :value="selectedDeviceId ?? ''"
       :disabled="busy || devices.length === 0"
@@ -84,6 +89,7 @@ function onSelect(event: Event) {
         {{ device.label }}
       </option>
     </select>
+    <div id="adb-device-controls" v-show="isAdb" class="status-bar__adb-controls" />
   </footer>
 </template>
 
@@ -156,5 +162,11 @@ function onSelect(event: Event) {
 
 .status-bar__connect {
   flex-shrink: 0;
+}
+
+.status-bar__adb-controls {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 </style>

@@ -1,6 +1,7 @@
 import { reactive } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { createDesktopAdbClient } from "./adb";
 import type {
   ActionParams,
   AppClient,
@@ -200,6 +201,7 @@ export function createDesktopClient(ipc: DesktopIpc = defaultIpc): AppClient {
     throw new Error(`Unsupported action: ${action}`);
   }
   return {
+    adb: createDesktopAdbClient(ipc),
     capabilities,
     connect: async () => {},
     getToolInfo: async () => {

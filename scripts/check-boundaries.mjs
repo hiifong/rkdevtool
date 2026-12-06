@@ -9,11 +9,12 @@ const cargo = (args) =>
   execFileSync("cargo", args, { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
 const metadata = JSON.parse(cargo(["metadata", "--locked", "--no-deps", "--format-version", "1"]));
 const allowed = {
+  "rkdevtool-adb": [],
   "rkdevtool-formats": [],
   "rkdevtool-core": ["rkdevtool-formats"],
   "rkdevtool-native": ["rkdevtool-core", "rkdevtool-formats"],
-  "rkdevtool-cli": ["rkdevtool-native"],
-  "rkdevtool-tauri": ["rkdevtool-native"],
+  "rkdevtool-cli": ["rkdevtool-native", "rkdevtool-adb"],
+  "rkdevtool-tauri": ["rkdevtool-native", "rkdevtool-adb"],
   "rkdevtool-wasm": ["rkdevtool-core", "rkdevtool-formats"],
   "rkdevtool-mcp": ["rkdevtool-native"],
 };
@@ -33,7 +34,7 @@ for (const [name, dependencies] of Object.entries(allowed)) {
     }
     if (
       ["rkdevtool-formats", "rkdevtool-core"].includes(name) &&
-      /^(?:tauri(?:-|$)|tokio(?:-|$)|nusb$|clap(?:_|$)|web-sys$|js-sys$|wasm-bindgen(?:-|$)|rkdevtool-native$)/.test(
+      /^(?:tauri(?:-|$)|tokio(?:-|$)|nusb$|rusb$|adb_client$|clap(?:_|$)|web-sys$|js-sys$|wasm-bindgen(?:-|$)|rkdevtool-native$|rkdevtool-adb$)/.test(
         dependency.name,
       )
     ) {
@@ -65,7 +66,7 @@ const wasmTree = cargo([
 for (const line of wasmTree.split("\n")) {
   const name = line.split(" ")[0];
   if (
-    /^(?:rkdevtool-native$|rkdevtool-tauri$|tauri(?:-|$)|nusb$|tokio(?:-|$)|windows(?:-|$))/.test(
+    /^(?:rkdevtool-native$|rkdevtool-adb$|rkdevtool-tauri$|tauri(?:-|$)|nusb$|rusb$|adb_client$|tokio(?:-|$)|windows(?:-|$))/.test(
       name,
     )
   ) {
@@ -91,7 +92,7 @@ const portableTree = cargo([
 for (const line of portableTree.split("\n")) {
   const name = line.split(" ")[0];
   if (
-    /^(?:rkdevtool-native$|tauri(?:-|$)|nusb$|tokio(?:-|$)|web-sys$|js-sys$|wasm-bindgen(?:-|$)|windows(?:-|$))/.test(
+    /^(?:rkdevtool-native$|rkdevtool-adb$|tauri(?:-|$)|nusb$|rusb$|adb_client$|tokio(?:-|$)|web-sys$|js-sys$|wasm-bindgen(?:-|$)|windows(?:-|$))/.test(
       name,
     )
   ) {
@@ -125,5 +126,5 @@ for (const packageName of ["ui", "client"]) {
   }
 }
 console.log(
-  "Architecture boundaries passed: seven crates, browser dependency graph, and shared UI host isolation",
+  "Architecture boundaries passed: eight crates, browser dependency graph, and shared UI host isolation",
 );

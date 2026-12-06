@@ -206,3 +206,132 @@ fn assert_canonical_alias_help(binary: &Path) {
         assert!(!help.contains('\u{1b}'));
     }
 }
+
+#[test]
+fn adb_help_shows_nested_aliases_beside_commands() {
+    let output = run(&["ad", "--help"]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let help = String::from_utf8(output.stdout).unwrap();
+    for label in [
+        "devices (ld)",
+        "info (i)",
+        "shell (sh)",
+        "ls (l)",
+        "push (up)",
+        "pull (dl)",
+        "screenshot (sc)",
+        "reboot (rd)",
+    ] {
+        assert!(help.contains(label), "Missing {label}: {help}");
+    }
+    assert!(!help.contains("[alias"));
+    assert!(!help.contains('\u{1b}'));
+    let output = run(&["ad", "sc", "--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("adb screenshot"));
+}
+
+#[test]
+fn adb_dry_run_validates_without_usb_or_output_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("screen.png");
+    let output = run(&[
+        "--json",
+        "--dry-run",
+        "--progress=jsonl",
+        "ad",
+        "sc",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(output.stderr.is_empty());
+    let value = json(&output);
+    assert_eq!(value["command"], "adb screenshot");
+    assert_eq!(value["data"]["dry_run"], true);
+    assert_eq!(value["data"]["request"]["operation"], "screenshot");
+    assert!(value["data"]["request"]["device_id"].is_null());
+    assert!(!destination.exists());
+    let output = run(&[
+        "--json",
+        "--dry-run",
+        "--device",
+        "usb:1:2",
+        "adb",
+        "sh",
+        "echo hello; exit 7",
+    ]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let value = json(&output);
+    assert_eq!(value["data"]["request"]["device_id"], "usb:1:2");
+    assert_eq!(value["data"]["request"]["command"], "echo hello; exit 7");
+}
+
+#[test]
+fn adb_rejects_directory_upload_and_existing_outputs_before_usb() {
+    let directory = tempfile::tempdir().unwrap();
+    let existing = directory.path().join("existing.png");
+    fs::write(&existing, b"preserve").unwrap();
+    let invalid = [
+        vec![
+            "adb",
+            "push",
+            directory.path().to_str().unwrap(),
+            "/data/local/tmp/upload",
+            "--json",
+        ],
+        vec![
+            "adb",
+            "pull",
+            "/data/local/tmp/input",
+            existing.to_str().unwrap(),
+            "--json",
+        ],
+        vec!["adb", "screenshot", existing.to_str().unwrap(), "--json"],
+        vec!["adb", "ls", "relative/path", "--json"],
+        vec!["adb", "ls", "/data/local/tmp/bad\npath", "--json"],
+        vec!["--json", "adb", "shell", "  "],
+    ];
+    for arguments in invalid {
+        let output = run(&arguments);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stderr.is_empty());
+        assert_eq!(json(&output)["error"]["code"], "invalid_input");
+    }
+    assert_eq!(fs::read(existing).unwrap(), b"preserve");
+}
+
+#[test]
+fn adb_supports_empty_file_upload_and_standard_reboot_targets_in_dry_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let empty = directory.path().join("empty");
+    fs::write(&empty, b"").unwrap();
+    let output = run(&[
+        "adb",
+        "up",
+        empty.to_str().unwrap(),
+        "/data/local/tmp/empty",
+        "--json",
+        "--dry-run",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(json(&output)["data"]["request"]["operation"], "push");
+    for target in ["system", "recovery", "bootloader"] {
+        let output = run(&["adb", "rd", target, "--json", "--dry-run"]);
+        assert!(output.status.success());
+        assert_eq!(json(&output)["data"]["request"]["target"], target);
+    }
+    let output = run(&["adb", "rd", "maskrom", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(json(&output)["error"]["code"], "invalid_arguments");
+}

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/rkdevtool-adb",
     "crates/rkdevtool-formats",
     "crates/rkdevtool-core",
     "crates/rkdevtool-native",
@@ -20,6 +21,7 @@ repository = "https://github.com/hiifong/rkdevtool"
 rust-version = "1.94"
 
 [workspace.dependencies]
+rkdevtool-adb = { path = "crates/rkdevtool-adb" }
 rkdevtool-formats = { path = "crates/rkdevtool-formats" }
 rkdevtool-core = { path = "crates/rkdevtool-core" }
 rkdevtool-native = { path = "crates/rkdevtool-native" }

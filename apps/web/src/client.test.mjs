@@ -5,11 +5,18 @@ const { BrowserResources } = await import("./resources.ts");
 const { createBrowserClient } = await import("./client.ts");
 
 function fixture() {
+  const alternate = { alternateSetting: 0, interfaceClass: 0xff, endpoints: [] };
+  const configuration = {
+    configurationValue: 1,
+    interfaces: [{ interfaceNumber: 0, alternate, alternates: [alternate] }],
+  };
   const original = {
     vendorId: 0x2207,
     productId: 0x350b,
     productName: "Board A",
     usbVersionSubminor: 1,
+    configuration,
+    configurations: [configuration],
   };
   let connected = [original];
   let chosen = original;
@@ -232,6 +239,56 @@ test("browser resource access requires a live File after a page reload", () => {
   const reloaded = new BrowserResources();
   assert.match(reloaded.display(id), /boot image.img.*choose again/);
   assert.throws(() => reloaded.input(id), { code: "file_selection_required" });
+});
+
+test("RockUSB enumeration and its picker exclude Android and incompatible USB devices", async () => {
+  for (const kind of ["adb", "fastboot", "mass-storage", "missing-descriptors"]) {
+    const f = fixture();
+    const other = f.bulk({ ...f.original, productName: kind });
+    const alternate = other.configuration.interfaces[0].alternate;
+    if (kind === "adb" || kind === "fastboot") {
+      Object.assign(alternate, {
+        interfaceSubclass: 0x42,
+        interfaceProtocol: kind === "adb" ? 1 : 3,
+      });
+    } else if (kind === "mass-storage") alternate.interfaceClass = 8;
+    else {
+      other.configuration = null;
+      other.configurations = [];
+    }
+    f.change([other]);
+    assert.deepEqual((await f.client.listDevices()).devices, []);
+    await assert.rejects(f.connect(), /no compatible RockUSB interface/);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test("Android permission objects cannot inherit a pending Maskrom selection by serial", async () => {
+  const f = fixture();
+  const logs = [];
+  await f.client.onLog((event) => logs.push(event));
+  f.original.serialNumber = "same-board";
+  await f.connect();
+  const before = await f.client.listDevices();
+  const adb = f.bulk({ ...f.original, usbVersionSubminor: 0 });
+  Object.assign(adb.configuration.interfaces[0].alternate, {
+    interfaceSubclass: 0x42,
+    interfaceProtocol: 1,
+  });
+  f.controls.afterReset = () => f.change([adb]);
+  await f.client.runAction("enter-maskrom");
+  const waiting = await f.client.listDevices();
+  assert.equal(waiting.selected_device_id, before.selected_device_id);
+  assert.deepEqual(waiting.devices, []);
+  assert.equal(
+    logs.some((event) => /Reconnected.*Maskrom/.test(event.text)),
+    false,
+  );
+  const maskrom = { ...f.original, usbVersionSubminor: 0 };
+  f.change([maskrom]);
+  const after = await f.client.listDevices();
+  assert.equal(after.devices[0].location_id, before.selected_device_id);
+  assert.equal(after.devices[0].mode, "Maskrom");
 });
 
 test("another board with a distinct trusted serial never inherits a pending Loader checkpoint", async () => {

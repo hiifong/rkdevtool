@@ -8,6 +8,8 @@ export interface UsbEndpoint {
 export interface UsbAlternate {
   alternateSetting: number;
   interfaceClass: number;
+  interfaceSubclass?: number;
+  interfaceProtocol?: number;
   endpoints: UsbEndpoint[];
 }
 export interface UsbInterface {
@@ -77,7 +79,46 @@ export async function requestRockchipDevice(usb: UsbManager = availableUsb()): P
   const device = await usb.requestDevice({ filters: [{ vendorId: 0x2207 }] });
   if (device.vendorId !== 0x2207)
     throw new Error("The selected device is not a Rockchip USB device");
+  if (!isRockusbDevice(device))
+    throw new Error("The selected device has no compatible RockUSB interface");
   return device;
+}
+
+function rockusbAlternate(alternate: UsbAlternate): boolean {
+  if (alternate.interfaceClass !== 0xff) return false;
+  // Android's ADB and fastboot protocols also use vendor-class bulk endpoints.
+  return !(
+    alternate.interfaceSubclass === 0x42 &&
+    (alternate.interfaceProtocol === 0x01 || alternate.interfaceProtocol === 0x03)
+  );
+}
+
+function bulkPair(alternate: UsbAlternate): boolean {
+  return (
+    alternate.endpoints.filter(
+      (endpoint) => endpoint.type === "bulk" && endpoint.direction === "in",
+    ).length === 1 &&
+    alternate.endpoints.filter(
+      (endpoint) => endpoint.type === "bulk" && endpoint.direction === "out",
+    ).length === 1
+  );
+}
+
+function rockusbConfiguration(configuration: UsbConfiguration): boolean {
+  return configuration.interfaces.some((iface) =>
+    iface.alternates.some(
+      (alternate) =>
+        rockusbAlternate(alternate) &&
+        (bulkPair(alternate) || (iface.interfaceNumber === 0 && alternate.endpoints.length === 0)),
+    ),
+  );
+}
+
+/** Identify usable RockUSB descriptors before opening or matching a USB device. */
+export function isRockusbDevice(device: UsbDevice): boolean {
+  if (device.vendorId !== 0x2207 || device.productId >> 8 === 0) return false;
+  const configurations = device.configuration ? [device.configuration] : device.configurations;
+  return (configurations ?? []).some(rockusbConfiguration);
 }
 
 /** The common usbplug serial identifies its vendor, not a physical board. */
@@ -91,16 +132,7 @@ export function hasRockusbBulkInterface(device: UsbDevice): boolean {
   const configurations = device.configuration ? [device.configuration] : device.configurations;
   return (configurations ?? []).some((configuration) =>
     configuration.interfaces.some((iface) =>
-      iface.alternates.some(
-        (alternate) =>
-          alternate.interfaceClass === 0xff &&
-          alternate.endpoints.filter(
-            (endpoint) => endpoint.type === "bulk" && endpoint.direction === "in",
-          ).length === 1 &&
-          alternate.endpoints.filter(
-            (endpoint) => endpoint.type === "bulk" && endpoint.direction === "out",
-          ).length === 1,
-      ),
+      iface.alternates.some((alternate) => rockusbAlternate(alternate) && bulkPair(alternate)),
     ),
   );
 }
@@ -118,7 +150,7 @@ function interfaceChoice(device: UsbDevice): InterfaceChoice {
   const choices: InterfaceChoice[] = [];
   for (const iface of configuration.interfaces) {
     for (const alternate of iface.alternates) {
-      if (alternate.interfaceClass !== 0xff) continue;
+      if (!rockusbAlternate(alternate)) continue;
       const inputs = alternate.endpoints.filter(
         (endpoint) => endpoint.type === "bulk" && endpoint.direction === "in",
       );
@@ -142,10 +174,14 @@ function interfaceChoice(device: UsbDevice): InterfaceChoice {
     throw new Error("Multiple USB interfaces could be RockUSB; the target interface is ambiguous");
   // Maskrom may expose control transfers only. Bulk operations remain unavailable
   // until the selected board's RAM Loader interface is ready.
-  const control = configuration.interfaces.filter(
-    (iface) => iface.interfaceNumber === 0 && iface.alternate.interfaceClass === 0xff,
+  const control = configuration.interfaces.flatMap((iface) =>
+    iface.interfaceNumber === 0
+      ? iface.alternates.filter(
+          (alternate) => rockusbAlternate(alternate) && alternate.endpoints.length === 0,
+        )
+      : [],
   );
-  if (control.length === 1) return { number: 0, alternate: control[0]!.alternate };
+  if (control.length === 1) return { number: 0, alternate: control[0]! };
   throw new Error("No compatible RockUSB interface was found");
 }
 
@@ -225,6 +261,7 @@ export class BrowserUsbBridge {
     } = {},
   ) {
     if (device.vendorId !== 0x2207) throw new Error("A Rockchip USB device is required");
+    if (!isRockusbDevice(device)) throw new Error("No compatible RockUSB interface was found");
     this.current = device;
     this.timeout = timing.transferTimeout ?? 30_000;
     this.reconnectTimeout = timing.reconnectTimeout ?? 30_000;
@@ -253,6 +290,8 @@ export class BrowserUsbBridge {
   async open() {
     if (this.disposed || this.invalidated)
       throw new Error("USB session is closed; reconnect the selected board");
+    if (!isRockusbDevice(this.current))
+      throw new Error("No compatible RockUSB interface was found");
     if (openingDevices.has(this.current) || closingDevices.has(this.current))
       throw new Error(
         "USB open or close is pending or could not be confirmed; reconnect the selected board",
@@ -270,9 +309,10 @@ export class BrowserUsbBridge {
     }
     try {
       if (!this.current.configuration) {
+        const configurations = this.current.configurations.filter(rockusbConfiguration);
         const config =
-          this.current.configurations.find((value) => value.configurationValue === 1) ??
-          (this.current.configurations.length === 1 ? this.current.configurations[0] : undefined);
+          configurations.find((value) => value.configurationValue === 1) ??
+          (configurations.length === 1 ? configurations[0] : undefined);
         if (!config) throw new Error("The USB configuration is ambiguous or unavailable");
         await this.withTimeout(this.current.selectConfiguration(config.configurationValue));
       }
@@ -409,9 +449,7 @@ export class BrowserUsbBridge {
     const authorizationDeadline = Math.min(deadline, Date.now() + this.authorizationTimeout);
     let lastError: unknown;
     while (Date.now() < deadline) {
-      const devices = (await this.withTimeout(this.usb.getDevices())).filter(
-        (device) => device.vendorId === 0x2207,
-      );
+      const devices = (await this.withTimeout(this.usb.getDevices())).filter(isRockusbDevice);
       let target = devices.find((device) => device === original);
       if (!target && serial) {
         const matches = devices.filter((device) => deviceSerial(device) === serial);

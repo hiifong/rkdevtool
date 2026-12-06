@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
 import { getClient } from "@rkdevtool/client";
 import { provideAppState } from "../../composables/useAppState";
 import { useDevicePoll, useToolBusyPoll } from "../../composables/useDevicePoll";
@@ -22,6 +22,11 @@ defineProps<{ guideHref?: string }>();
 const state = provideAppState();
 const { currentMessage, close: closeDialog } = provideAppDialog();
 const { activePage, connectionRequest, busy } = state;
+const AdbPage = defineAsyncComponent(() => import("../pages/AdbPage.vue"));
+const adbVisited = ref(false);
+watch(activePage, (page) => {
+  if (page === "adb") adbVisited.value = true;
+});
 const canConnect = getClient().capabilities.connect;
 const { onDeviceChange, connectDevice } = useDevicePoll(undefined, state);
 useToolBusyPoll(state);
@@ -55,6 +60,8 @@ const pageTitle = computed(() => {
       return t("page.upgrade");
     case "advanced":
       return t("page.advanced");
+    case "adb":
+      return t("page.adb");
   }
 });
 </script>
@@ -72,13 +79,16 @@ const pageTitle = computed(() => {
       >
         <div class="main-area">
           <PageHeader :title="pageTitle" data-workspace-fixed />
-          <WebUsbNotice v-if="canConnect" data-workspace-fixed />
+          <WebUsbNotice v-if="canConnect && activePage !== 'adb'" data-workspace-fixed />
           <div
             class="page-content"
-            :class="{ 'page-content--download': activePage === 'download' }"
+            :class="{
+              'page-content--download': activePage === 'download',
+              'page-content--adb': activePage === 'adb',
+            }"
           >
             <div
-              v-if="canConnect && connectionRequest"
+              v-if="canConnect && connectionRequest && activePage !== 'adb'"
               class="connection-notice"
               role="status"
               data-workspace-fixed
@@ -90,7 +100,13 @@ const pageTitle = computed(() => {
             </div>
             <DownloadPage v-if="activePage === 'download'" class="page-content__download" />
             <UpgradePage v-else-if="activePage === 'upgrade'" />
-            <AdvancedPage v-else />
+            <AdvancedPage v-else-if="activePage === 'advanced'" />
+            <AdbPage
+              v-if="adbVisited && getClient().adb"
+              v-show="activePage === 'adb'"
+              class="page-content__adb"
+              @layout-change="refreshBounds"
+            />
           </div>
         </div>
         <div
@@ -220,6 +236,17 @@ const pageTitle = computed(() => {
 .page-content--download > .connection-notice {
   width: auto;
   margin: 8px 24px 0;
+}
+
+.page-content--adb {
+  padding-bottom: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.page-content--adb > .page-content__adb {
+  flex: 1 1 0;
+  min-height: 0;
 }
 
 .connection-notice {

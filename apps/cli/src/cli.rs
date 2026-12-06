@@ -13,6 +13,9 @@ use rkdevtool_native::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+#[path = "adb.rs"]
+mod adb;
+
 const HELP_STYLES: Styles = Styles::styled()
     .header(AnsiColor::BrightGreen.on_default().bold())
     .usage(AnsiColor::BrightGreen.on_default().bold())
@@ -29,9 +32,9 @@ enum Progress {
 
 #[derive(Debug, Parser)]
 #[command(name = "rkdevtool-cli", version, styles = HELP_STYLES, help_template = command_help_template(),
-    about = "Native Rockchip device and firmware tools")]
+    about = "Rockchip flashing and Android device tools")]
 struct Cli {
-    /// Exact device ID returned by list-devices; required with multiple boards.
+    /// Exact ID from list-devices or adb devices; required with multiple boards.
     #[arg(long, global = true, value_name = "ID")]
     device: Option<String>,
     /// Native service cache directory; firmware data is streamed from the input.
@@ -56,6 +59,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Work with Android Debug Bridge devices over USB.
+    #[command(visible_alias = "ad", help_template = adb::help_template())]
+    Adb {
+        #[command(subcommand)]
+        command: adb::AdbCommand,
+    },
     /// List RockUSB devices and their location IDs.
     #[command(visible_aliases = ["ld", "devices"])]
     ListDevices,
@@ -165,9 +174,14 @@ enum Command {
 
 /// Keep aliases beside command names while leaving clap's parser and usages canonical.
 fn command_help_template() -> StyledStr {
+    subcommand_help_template(Command::augment_subcommands(clap::Command::new(
+        "rkdevtool-cli",
+    )))
+}
+
+fn subcommand_help_template(mut command: clap::Command) -> StyledStr {
     use std::fmt::Write as _;
 
-    let mut command = Command::augment_subcommands(clap::Command::new("rkdevtool-cli"));
     command.build();
     let rows: Vec<_> = command
         .get_subcommands()
@@ -201,6 +215,7 @@ fn command_help_template() -> StyledStr {
 impl Command {
     fn name(&self) -> &'static str {
         match self {
+            Self::Adb { command } => command.name(),
             Self::ListDevices => "list-devices",
             Self::Info => "info",
             Self::PartitionList => "partition-list",
@@ -580,6 +595,9 @@ fn render_event(event: &TaskEvent, mode: Progress, interactive: bool) {
 }
 
 async fn execute(cli: &Cli) -> Result<Value, NativeError> {
+    if let Command::Adb { command } = &cli.command {
+        return adb::execute(cli, command).await;
+    }
     let config = preflight(cli)?;
     let cache = cli
         .cache_dir
@@ -655,6 +673,15 @@ async fn execute(cli: &Cli) -> Result<Value, NativeError> {
 
 pub fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
+    if args.len() == 2 && args[1] == "--internal-adb-worker" {
+        return match rkdevtool_adb::worker_main() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("ADB worker: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let wants_json = args
         .iter()
         .take_while(|arg| *arg != "--")
@@ -715,6 +742,12 @@ fn finish(
             .and_then(|_| writeln!(stdout).map_err(serde_json::Error::io))
     } else {
         match &result {
+            Ok(value) if command == Some("adb shell") && value.get("dry_run").is_none() => {
+                if value.get("exit_code").is_none_or(Value::is_null) {
+                    eprintln!("Remote exit status is unknown: this device uses legacy ADB shell.");
+                }
+                Ok(())
+            }
             Ok(value) => serde_json::to_writer_pretty(&mut stdout, value)
                 .and_then(|_| writeln!(stdout).map_err(serde_json::Error::io)),
             Err(error) => {
@@ -727,7 +760,10 @@ fn finish(
         eprintln!("error: Write result failed: {error}");
         return ExitCode::FAILURE;
     }
-    if result.is_ok() {
+    if let Ok(value) = &result {
+        if command == Some("adb shell") {
+            return adb::shell_exit_code(value);
+        }
         ExitCode::SUCCESS
     } else {
         ExitCode::from(error_code)

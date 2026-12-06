@@ -35,7 +35,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Format workspace sources
-        run: cargo fmt -p rkdevtool-formats -p rkdevtool-core -p rkdevtool-native -p rkdevtool-cli -p rkdevtool-tauri -p rkdevtool-wasm -p rkdevtool-mcp -- --check
+        run: cargo fmt -p rkdevtool-adb -p rkdevtool-formats -p rkdevtool-core -p rkdevtool-native -p rkdevtool-cli -p rkdevtool-tauri -p rkdevtool-wasm -p rkdevtool-mcp -- --check
       - name: Test portable formats, engine, native service, CLI and MCP
         run: cargo test --locked --workspace --exclude rkdevtool-tauri
       - name: Lint headless crates

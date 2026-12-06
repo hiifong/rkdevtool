@@ -93,6 +93,7 @@ export type Unsubscribe = () => void;
 
 /** Presentation contract shared by the desktop and browser entry points. */
 export interface AppClient {
+  readonly adb?: import("./adb").AdbClient;
   readonly capabilities: ClientCapabilities;
   connect(): Promise<void>;
   getToolInfo(): Promise<ToolInfo>;
@@ -111,11 +112,26 @@ export interface AppClient {
   onDevices(callback: (snapshot: DeviceSnapshot) => void): Promise<Unsubscribe>;
   onLog(callback: (event: ToolLogEvent) => void): Promise<Unsubscribe>;
 }
+export type {
+  AdbDevice,
+  AdbFile,
+  AdbRebootTarget,
+  AdbRequest,
+  AdbEvent,
+  AdbInfo,
+  AdbShellResult,
+  AdbTransferResult,
+  AdbScreenshotResult,
+  AdbScreenshotCapture,
+  AdbClient,
+  AdbTerminalOptions,
+  AdbTerminalSession,
+} from "./adb";
 /** Host services; shared components import no Tauri or browser USB APIs. */
 export interface PlatformServices {
   version(): Promise<string>;
   openUrl(url: string): Promise<void>;
-  pickFile(title?: string): Promise<InputRef | null>;
+  pickFile(title?: string, options?: { allowEmpty?: boolean }): Promise<InputRef | null>;
   displayPath(id: string): string;
   open(options: DialogOptions): Promise<string | string[] | null>;
   save(options: DialogOptions): Promise<string | null>;

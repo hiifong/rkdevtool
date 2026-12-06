@@ -20,8 +20,12 @@ export class BrowserResources {
   private readonly inputs = new Map<string, File>();
   private readonly outputs = new Map<string, BrowserFileHandle>();
 
-  addInput(file: File): InputRef {
-    if (!Number.isSafeInteger(file.size) || file.size <= 0)
+  addInput(file: File, options: { allowEmpty?: boolean } = {}): InputRef {
+    if (
+      !Number.isSafeInteger(file.size) ||
+      file.size < 0 ||
+      (!options.allowEmpty && file.size === 0)
+    )
       throw new Error("Choose a nonempty file smaller than the browser's exact integer limit");
     const id = resourceId("file", file.name);
     this.inputs.set(id, file);

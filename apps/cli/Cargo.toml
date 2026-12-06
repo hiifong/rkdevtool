@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Headless Rockchip device and firmware tools"
 
 [dependencies]
+rkdevtool-adb.workspace = true
 rkdevtool-native.workspace = true
 clap = { workspace = true }
 serde = { workspace = true }

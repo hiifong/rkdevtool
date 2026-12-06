@@ -58,6 +58,14 @@ The web app reads the selected file directly; you do not need to extract it to a
 
 ![update.img selection, firmware information and the Upgrade action on the Upgrade Firmware page](images/web-guide/upgrade-firmware.png)
 
+## ADB tools
+
+ADB communicates with a board running its operating system, independently of RockUSB flashing mode. Enable USB debugging, open **ADB Tools**, click **Refresh** or **Connect**, then select and confirm the device in the browser picker to connect immediately. No second Connect click is required. Approve debugging on the device if prompted; cancelling the picker preserves an existing connection.
+
+Use the device selector and connection controls on the right of the status bar. Open the **Shell** terminal for interactive xterm.js input and output. Ctrl+C interrupts the foreground program; the terminal fills the available area and resizes with the window and log divider. Close the terminal before using files or rebooting. **Files** supports absolute remote paths and upload/download of regular files; **Screenshot** saves a PNG through `screencap`. Buildroot/Linux devices without Android properties still support Shell and files, while screenshots need `screencap`.
+
+On Windows, ADB driver requirements apply to the ADB interface; do not rebind the RockUSB flashing interface for ADB. File saving needs a supported save-file picker. See the [ADB guide](https://github.com/hiifong/rkdevtool/blob/main/docs/adb.md).
+
 ## Everyday controls
 
 - Download configurations, upgrade file records and Advanced file records are saved in the current browser. Filenames survive a refresh, but browser file access does not. Click **…** to select those files again.

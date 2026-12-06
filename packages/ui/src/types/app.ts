@@ -1,4 +1,4 @@
-export type PageId = "download" | "upgrade" | "advanced";
+export type PageId = "download" | "upgrade" | "advanced" | "adb";
 
 export type LogLevel = "default" | "info" | "success" | "error";
 

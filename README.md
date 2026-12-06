@@ -10,7 +10,7 @@ Cross-platform Rockchip USB tools with a shared Rust flashing engine, desktop GU
 
 [Illustrated Web Guide / Web 图文教程](https://rkdevtool.f.style/guide/)
 
-[Architecture / 架构](docs/architecture.md) · [CLI](docs/cli.md) · [WebUSB](docs/web.md) · [MCP](docs/mcp.md) · [Agent Skill](skills/rkdevtool/SKILL.md)
+[Architecture / 架构](docs/architecture.md) · [CLI](docs/cli.md) · [WebUSB](docs/web.md) · [ADB](docs/adb.md) · [MCP](docs/mcp.md) · [Agent Skill](skills/rkdevtool/SKILL.md)
 
 CLI/MCP archives are named `rkdevtool-cli_<version>_<target>.tar.gz`; desktop installers also include the CLI.
 
@@ -46,11 +46,12 @@ On Windows, the official Rockusb driver cannot be used by browser WebUSB. Trying
 
 ### Features
 
-| Page                 | Description                                                                                                              |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **Download Image**   | Flash Loader and partition images through RockUSB; supports partition-table and write-by-address modes                   |
-| **Upgrade Firmware** | Index and validate `update.img`, install its Loader IDBlock, then stream each partition through RockUSB                  |
-| **Advanced**         | Download Boot, extract firmware, read chip/Flash/Capability info, erase, reboot, switch storage, export images, and more |
+| Page                 | Description                                                                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Download Image**   | Flash Loader and partition images through RockUSB; supports partition-table and write-by-address modes                                              |
+| **Upgrade Firmware** | Index and validate `update.img`, install its Loader IDBlock, then stream each partition through RockUSB                                             |
+| **Advanced**         | Download Boot, extract firmware, read chip/Flash/Capability info, erase, reboot, switch storage, export images, and more                            |
+| **ADB Tools**        | Interactive xterm.js terminal, remote files, upload/download, PNG screenshots and Android reboot targets on desktop and Web; command support in CLI |
 
 - Auto-poll RockUSB devices; status bar shows Maskrom / Loader mode
 - Live log panel with in-place progress updates (`Download Image... (xx%)`)
@@ -85,6 +86,7 @@ in ARM64 desktop packages; incompatible x86-64 tools are not bundled or used.
 | `rkdevtool-formats` | RKFW/RKAF, parameter/GPT, sparse images and Loader/IDBlock encodings          |
 | `rkdevtool-core`    | Portable device sessions, validated plans, execution, cancellation and events |
 | `rkdevtool-native`  | Native USB/drivers, file IO, process locks and task services                  |
+| `rkdevtool-adb`     | Direct USB ADB, persistent authorization and cancellable isolated workers     |
 | `rkdevtool-cli`     | Terminal commands and automation output                                       |
 | `rkdevtool-tauri`   | Desktop lifecycle and IPC adapter                                             |
 | `rkdevtool-wasm`    | Browser Blob IO and WebUSB protocol adapter                                   |
@@ -259,11 +261,12 @@ Windows 上的浏览器 WebUSB 无法使用官方 Rockusb 驱动。如需尝试�
 
 ### 功能
 
-| 页面         | 说明                                                                                          |
-| ------------ | --------------------------------------------------------------------------------------------- |
-| **下载镜像** | 通过 RockUSB 按分区表烧录 Loader / 各分区镜像，支持按地址写入                                 |
-| **升级固件** | 索引并校验 `update.img`，安装 Loader IDBlock 后通过 RockUSB 分块写入各分区                    |
-| **高级功能** | 下载 Boot、解包固件、读取芯片/Flash/Capability 信息，以及擦除、重启、切换存储、导出镜像等操作 |
+| 页面         | 说明                                                                                                  |
+| ------------ | ----------------------------------------------------------------------------------------------------- |
+| **下载镜像** | 通过 RockUSB 按分区表烧录 Loader / 各分区镜像，支持按地址写入                                         |
+| **升级固件** | 索引并校验 `update.img`，安装 Loader IDBlock 后通过 RockUSB 分块写入各分区                            |
+| **高级功能** | 下载 Boot、解包固件、读取芯片/Flash/Capability 信息，以及擦除、重启、切换存储、导出镜像等操作         |
+| **ADB 工具** | 桌面版和 Web 版提供 xterm.js 交互式终端、文件浏览与上传下载、PNG 截图和常用重启操作；CLI 提供对应命令 |
 
 - 自动轮询 RockUSB 设备，状态栏显示当前连接模式（Maskrom / Loader）
 - 实时日志面板，进度行原地刷新（`Download Image... (xx%)`）
@@ -292,7 +295,7 @@ Linux ARM64 支持全部 Rust 实现的流程。仓库当前没有 ARM64 版 `up
 
 ### 工程结构与独立运行
 
-工程分为格式解析、可移植烧录核心、原生平台服务和 CLI/Tauri/WASM/MCP 适配器共七个 Rust crate。共享 Vue 页面位于 `packages/ui`，平台能力与客户端契约位于 `packages/client`。核心不依赖 Tauri、Tokio、原生 USB 或文件系统，详见[架构文档](docs/architecture.md)。
+工程分为格式解析、可移植烧录核心、原生平台服务、独立 ADB 服务和 CLI/Tauri/WASM/MCP 适配器共八个 Rust crate。共享 Vue 页面位于 `packages/ui`，平台能力与客户端契约位于 `packages/client`。核心不依赖 Tauri、Tokio、原生 USB 或文件系统，详见[架构文档](docs/architecture.md)。
 
 ```bash
 # CLI/MCP 只需要 Rust 和协议子模块。
