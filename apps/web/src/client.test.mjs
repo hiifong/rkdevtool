@@ -1201,6 +1201,69 @@ test("enabled image rows are all prepared before writing and reboot once", async
   assert.equal(steps[1][2].reboot, false);
 });
 
+test("batch completion logs retain each image's byte total and reboot only after both writes", async () => {
+  const { createAppState } = await import("../../../packages/ui/src/composables/useAppState.ts");
+  const state = createAppState();
+  const f = fixture();
+  const logs = [];
+  await f.client.onLog((event) => {
+    logs.push(event);
+    state.appendLog(event.text, event.level, event.update, event.progress_id);
+  });
+  f.bulk();
+  await f.connect();
+  f.controls.executeEvents = [
+    {
+      stage: "completed",
+      target: "boot",
+      completed: 512,
+      total: 512,
+      message: "Firmware write completed",
+    },
+  ];
+  f.controls.afterExecute = () => {
+    assert.equal(f.calls.filter((call) => call[0] === "reset").length, 0);
+    f.controls.executeEvents = [
+      {
+        stage: "completed",
+        target: "rootfs",
+        completed: 2048,
+        total: 2048,
+        message: "Firmware write completed",
+      },
+    ];
+  };
+  await f.client.downloadExecute({
+    force_by_address: false,
+    rows: [f.row("boot", f.file("a.img")), f.row("rootfs", f.file("b.img"))],
+  });
+
+  const completed = logs.filter(
+    (event) => event.progress_id && JSON.parse(event.progress_id)[1] === "completed",
+  );
+  assert.equal(completed.length, 2);
+  const keys = completed.map((event) => JSON.parse(event.progress_id));
+  assert.equal(keys[0][0], keys[1][0], "Both images belong to the same download operation");
+  assert.deepEqual(
+    keys.map((key) => key[2]),
+    ["boot", "rootfs"],
+  );
+  const visible = state.logs.value.filter(
+    (line) => line.progressId && JSON.parse(line.progressId)[1] === "completed",
+  );
+  assert.deepEqual(
+    visible.map((line) => line.text),
+    [
+      "Firmware write completed [boot]: 512 B / 512 B (100%)",
+      "Firmware write completed [rootfs]: 2.00 KiB / 2.00 KiB (100%)",
+    ],
+  );
+  assert.deepEqual(
+    f.calls.filter((call) => ["write", "reset"].includes(call[0])).map((call) => call[0]),
+    ["write", "write", "reset"],
+  );
+});
+
 test("Maskrom Loader-only configuration neither queries storage nor reboots", async () => {
   const f = fixture();
   f.original.usbVersionSubminor = 0;

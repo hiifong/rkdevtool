@@ -861,6 +861,53 @@ async fn explicitly_downloaded_package_loader_makes_a_nand_plan_ready_without_an
 }
 
 #[tokio::test]
+async fn loader_only_batch_reuses_the_same_firmware_loader_without_reset_or_ram_retransfer() {
+    for stale_maskrom_descriptor in [false, true] {
+        let (directory, service, state) = fixture();
+        use_nand(&state);
+        {
+            let mut mock = state.lock().unwrap();
+            mock.mode = "maskrom".into();
+            mock.flash_unavailable = true;
+        }
+        let loader = flashing_loader();
+        let loader_path = directory.path().join("download.bin");
+        let firmware_path = directory.path().join("update.img");
+        tokio::fs::write(&loader_path, &loader).await.unwrap();
+        tokio::fs::write(&firmware_path, flash_package(Some(&loader), 128))
+            .await
+            .unwrap();
+        let mut loader_row = row("Loader", &loader_path, "0");
+        loader_row.storage = "SPINAND".into();
+        let downloaded = service.run(batch(vec![loader_row])).await.unwrap();
+        assert_eq!(downloaded["loader_downloaded"], true);
+        assert_eq!(downloaded["rebooted"], false);
+        {
+            let mut mock = state.lock().unwrap();
+            if stale_maskrom_descriptor {
+                mock.mode = "maskrom".into();
+            }
+            // A working RAM Loader must not be sent Maskrom control writes again.
+            mock.loader_control_error = true;
+        }
+        let plan = service
+            .prepare(upgrade_request(firmware_path, true))
+            .await
+            .unwrap();
+        assert!(!plan.needs_loader);
+        assert_eq!(plan.summary["ready"], true);
+        let task = service.start_plan(&plan.plan_id, None).await.unwrap();
+        assert_eq!(finish(&service, &task).await.state, TaskState::Completed);
+        let mock = state.lock().unwrap();
+        assert_eq!(mock.resets, 0);
+        assert_eq!(mock.maskrom_reconnects, 0);
+        assert_eq!(mock.reconnects, 1);
+        assert_eq!(mock.controls, [0x471, 0x472]);
+        assert_eq!(mock.writes, [(128, 512)]);
+    }
+}
+
+#[tokio::test]
 async fn ram_loader_provenance_requires_same_instance_payload_and_physical_target() {
     let (directory, service, state) = fixture();
     use_nand(&state);

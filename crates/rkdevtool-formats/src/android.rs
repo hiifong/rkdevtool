@@ -162,6 +162,141 @@ pub fn parse_parameter_partitions(data: &[u8]) -> Result<Option<Vec<GptPartition
     Ok(Some(partitions))
 }
 
+/// Parse a CRC32-protected U-Boot environment of exactly its stored byte length.
+/// Unlike Rockchip parameter sectors, env blkdevparts/mtdparts use byte ranges.
+/// Unrecognized environments and checksum mismatches are safe probe misses.
+pub fn parse_uboot_env_partitions(data: &[u8]) -> Result<Option<Vec<GptPartition>>, String> {
+    let Some(checksum) = data.get(..4) else {
+        return Ok(None);
+    };
+    let payload = &data[4..];
+    if u32::from_le_bytes(checksum.try_into().unwrap()) != crc32(payload) {
+        return Ok(None);
+    }
+    let end = payload.windows(2).position(|bytes| bytes == [0, 0]);
+    let mut table = None;
+    for record in payload[..end.unwrap_or(payload.len())].split(|byte| *byte == 0) {
+        if let Some(value) = record
+            .strip_prefix(b"blkdevparts=")
+            .or_else(|| record.strip_prefix(b"mtdparts="))
+        {
+            if table.replace(value).is_some() {
+                return Err("U-Boot environment has multiple partition table variables".into());
+            }
+        }
+    }
+    let Some(table) = table else {
+        return Ok(None);
+    };
+    if end.is_none() {
+        return Err("U-Boot environment has no terminating empty record".into());
+    }
+    let table = std::str::from_utf8(table)
+        .map_err(|_| "U-Boot partition table is not UTF-8".to_string())?;
+    parse_env_partition_table(table).map(Some)
+}
+
+fn parse_env_partition_table(table: &str) -> Result<Vec<GptPartition>, String> {
+    if table.contains(';') {
+        return Err("Multiple devices in a U-Boot partition table are ambiguous".into());
+    }
+    let (device, entries) = table
+        .trim()
+        .split_once(':')
+        .ok_or_else(|| "U-Boot partition table has no device separator".to_string())?;
+    if device.is_empty()
+        || !device
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err("Invalid U-Boot partition table device".into());
+    }
+    let mut partitions: Vec<GptPartition> = Vec::new();
+    let mut next = 0u64;
+    let mut grow = false;
+    for entry in entries.split(',') {
+        if grow {
+            return Err("U-Boot grow partition must be last".into());
+        }
+        let (range, named) = entry
+            .trim()
+            .split_once('(')
+            .ok_or_else(|| format!("Invalid U-Boot partition entry: {entry}"))?;
+        let (name, flags) = named
+            .split_once(')')
+            .ok_or_else(|| format!("Invalid U-Boot partition entry: {entry}"))?;
+        if name.is_empty()
+            || !name.is_ascii()
+            || name
+                .bytes()
+                .any(|byte| byte.is_ascii_control() || b"(),;:@".contains(&byte))
+            || !matches!(flags, "" | "ro")
+        {
+            return Err(format!("Invalid U-Boot partition name or flags: {entry}"));
+        }
+        if partitions
+            .iter()
+            .any(|partition| partition.name.eq_ignore_ascii_case(name))
+        {
+            return Err(format!("Duplicate U-Boot partition name: {name}"));
+        }
+        let (size, offset) = match range.split_once('@') {
+            Some((size, offset)) => (size, parse_env_byte_count(offset)?),
+            None => (range, next),
+        };
+        if offset < next {
+            return Err(format!("Overlapping U-Boot partition: {name}"));
+        }
+        let sector_count = if size.trim() == "-" {
+            grow = true;
+            None
+        } else {
+            let bytes = parse_env_byte_count(size)?;
+            if bytes == 0 {
+                return Err(format!("U-Boot partition {name} has zero size"));
+            }
+            next = offset
+                .checked_add(bytes)
+                .ok_or_else(|| format!("U-Boot partition {name} range overflows"))?;
+            Some(bytes / SECTOR_SIZE as u64)
+        };
+        partitions.push(GptPartition {
+            name: name.into(),
+            start_sector: offset / SECTOR_SIZE as u64,
+            sector_count,
+            unique_guid: None,
+        });
+    }
+    Ok(partitions)
+}
+
+fn parse_env_byte_count(value: &str) -> Result<u64, String> {
+    let value = value.trim();
+    let (digits, multiplier) = match value.bytes().last() {
+        Some(b'K' | b'k') => (&value[..value.len() - 1], 1u64 << 10),
+        Some(b'M' | b'm') => (&value[..value.len() - 1], 1u64 << 20),
+        Some(b'G' | b'g') => (&value[..value.len() - 1], 1u64 << 30),
+        _ => (value, 1),
+    };
+    let parsed = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).ok()
+    } else if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        digits.parse::<u64>().ok()
+    } else {
+        None
+    };
+    let bytes = parsed
+        .and_then(|number| number.checked_mul(multiplier))
+        .ok_or_else(|| format!("Invalid or overflowing U-Boot byte count: {value}"))?;
+    if bytes % SECTOR_SIZE as u64 != 0 {
+        return Err(format!("U-Boot byte count is not sector-aligned: {value}"));
+    }
+    Ok(bytes)
+}
+
 /// Read Rockchip parameter entries such as `uuid:rootfs=614e0000-...`.
 /// GPT stores the first three UUID fields as little-endian integers.
 fn parse_parameter_partition_guids(
@@ -461,6 +596,135 @@ mod tests {
 
     const PARAMETER: &[u8] = b"PARM\0TYPE: GPT\0CMDLINE:mtdparts=rk29xxnand:0x00002000@0x00002000(security),0x00002000@0x00004000(uboot),0x00014000@0x0000c800(boot),-@0x00020800(userdata:grow)\0";
     const PARAMETER_WITH_ROOTFS_UUID: &[u8] = b"PARM\0TYPE: GPT\0CMDLINE:mtdparts=rk29xxnand:0x00020000@0x00008000(boot),0x00c00000@0x00078000(rootfs)\nuuid:rootfs=614e0000-0000-4b53-8000-1d28000054a9\0";
+
+    fn uboot_environment(variables: &[u8], size: usize) -> Vec<u8> {
+        let mut data = vec![0; size];
+        data[4..4 + variables.len()].copy_from_slice(variables);
+        let checksum = crc32(&data[4..]);
+        data[..4].copy_from_slice(&checksum.to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn parses_uboot_env_byte_sizes_and_implicit_offsets_from_linkr_firmware() {
+        let mut data = uboot_environment(
+            b"blkdevparts=mmcblk0:32K(env),512K@32K(idblock),512K(uboot_a),512K(uboot_b),256K(misc),32M(boot_a),32M(boot_b),512M(system_a),512M(system_b),64M(userdata),1G(media),-(disk)\0sys_bootargs= rk_dm_root=1 rk_dma_heap_cma=96M\0sd_parts=mmcblk0:16K@512(env),512K@32K(idblock),4M(uboot)\0\0",
+            32 * 1024,
+        );
+        // This CRC is taken from the real firmware environment, independently of
+        // the fixture builder, including its 32 KiB zero padding.
+        data[..4].copy_from_slice(&0x864a_a59du32.to_le_bytes());
+        let partitions = parse_uboot_env_partitions(&data).unwrap().unwrap();
+        assert_eq!(
+            partitions
+                .iter()
+                .map(|part| (part.name.as_str(), part.start_sector, part.sector_count))
+                .collect::<Vec<_>>(),
+            [
+                ("env", 0, Some(0x40)),
+                ("idblock", 0x40, Some(0x400)),
+                ("uboot_a", 0x440, Some(0x400)),
+                ("uboot_b", 0x840, Some(0x400)),
+                ("misc", 0xc40, Some(0x200)),
+                ("boot_a", 0xe40, Some(0x10000)),
+                ("boot_b", 0x10e40, Some(0x10000)),
+                ("system_a", 0x20e40, Some(0x100000)),
+                ("system_b", 0x120e40, Some(0x100000)),
+                ("userdata", 0x220e40, Some(0x20000)),
+                ("media", 0x240e40, Some(0x200000)),
+                ("disk", 0x440e40, None),
+            ]
+        );
+        assert!(partitions.iter().all(|part| part.unique_guid.is_none()));
+    }
+
+    #[test]
+    fn parses_uboot_env_decimal_and_hex_bytes_with_explicit_gaps() {
+        let data = uboot_environment(
+            b"blkdevparts=mmcblk0:512@1024(first),0x400@0x1000(second)ro,2k(third),-(tail)\0\0",
+            4096,
+        );
+        let partitions = parse_uboot_env_partitions(&data).unwrap().unwrap();
+        assert_eq!(
+            partitions
+                .iter()
+                .map(|part| (part.start_sector, part.sector_count))
+                .collect::<Vec<_>>(),
+            [(2, Some(1)), (8, Some(2)), (10, Some(4)), (14, None)]
+        );
+    }
+
+    #[test]
+    fn parses_uboot_env_mtdparts_byte_sizes_from_rv1106_spi_nand_firmware() {
+        let mut data = uboot_environment(
+            b"mtdparts=spi-nand0:256K(env),256K@256K(idblock),512K(uboot),4M(boot),30M(oem),10M(userdata),210M(rootfs)\0sys_bootargs= ubi.mtd=6 root=ubi0:rootfs rootfstype=ubifs rk_dma_heap_cma=66M\0sd_parts=mmcblk0:16K@512(env),512K@32K(idblock),4M(uboot)\0\0",
+            256 * 1024,
+        );
+        data[..4].copy_from_slice(&0x7b64_e37cu32.to_le_bytes());
+        let partitions = parse_uboot_env_partitions(&data).unwrap().unwrap();
+        assert_eq!(
+            partitions
+                .iter()
+                .map(|part| (part.name.as_str(), part.start_sector, part.sector_count))
+                .collect::<Vec<_>>(),
+            [
+                ("env", 0, Some(0x200)),
+                ("idblock", 0x200, Some(0x200)),
+                ("uboot", 0x400, Some(0x400)),
+                ("boot", 0x800, Some(0x2000)),
+                ("oem", 0x2800, Some(0xf000)),
+                ("userdata", 0x11800, Some(0x5000)),
+                ("rootfs", 0x16800, Some(0x69000)),
+            ]
+        );
+    }
+
+    #[test]
+    fn uboot_env_probe_ignores_invalid_checksums_and_unrelated_variables() {
+        let mut data = uboot_environment(b"blkdevparts=mmcblk0:32K(env),-(disk)\0\0", 4096);
+        data[25] ^= 1;
+        assert_eq!(parse_uboot_env_partitions(&data).unwrap(), None);
+        assert_eq!(parse_uboot_env_partitions(&data[..3]).unwrap(), None);
+        let data = uboot_environment(
+            b"sd_parts=mmcblk0:16K@512(env),512K@32K(idblock),4M(uboot)\0bootargs=blkdevparts=mmcblk0:1G(wrong)\0\0",
+            4096,
+        );
+        assert_eq!(parse_uboot_env_partitions(&data).unwrap(), None);
+    }
+
+    #[test]
+    fn uboot_env_rejects_malformed_or_ambiguous_recognized_tables() {
+        for variable in [
+            "blkdevparts=mmcblk0:",
+            "blkdevparts=:512(env)",
+            "blkdevparts=mmcblk0:0(env)",
+            "blkdevparts=mmcblk0:513(env)",
+            "blkdevparts=mmcblk0:512@1(env)",
+            "blkdevparts=mmcblk0:18446744073709551615G(env)",
+            "blkdevparts=mmcblk0:512@0xfffffffffffffe00(env)",
+            "blkdevparts=mmcblk0:-(disk),512(other)",
+            "blkdevparts=mmcblk0:512(env),512@0(overlap)",
+            "blkdevparts=mmcblk0:512(env),512(ENV)",
+            "blkdevparts=mmcblk0:512(env);mmcblk1:512(other)",
+            "blkdevparts=mmcblk0:512()",
+            "blkdevparts=mmcblk0:512(env)garbage",
+            "blkdevparts=mmcblk0:512(env),",
+            "blkdevparts=mmcblk0:512(env)\0blkdevparts=mmcblk1:512(other)",
+            "mtdparts=spi-nand0:256K(env)\0blkdevparts=mmcblk0:32K(env)",
+            "blkdevparts=mmcblk0:32K(env)\0mtdparts=spi-nand0:256K(env)",
+        ] {
+            let data = uboot_environment(variable.as_bytes(), 4096);
+            assert!(
+                parse_uboot_env_partitions(&data).is_err(),
+                "accepted {variable:?}"
+            );
+        }
+        let variables = b"blkdevparts=mmcblk0:512(env)";
+        let data = uboot_environment(variables, 4 + variables.len());
+        assert!(parse_uboot_env_partitions(&data).is_err());
+        let data = uboot_environment(b"blkdevparts=mmcblk0:512(env)\0", 4 + variables.len() + 1);
+        assert!(parse_uboot_env_partitions(&data).is_err());
+    }
 
     #[test]
     fn parses_gpt_partition_ranges_from_rockchip_parameter() {

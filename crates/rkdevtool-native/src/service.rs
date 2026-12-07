@@ -978,9 +978,10 @@ impl NativeService {
         let loader = rows.iter().find(|row| row.enabled && is_loader(&row.name));
         if let Some(loader) = loader {
             self.inner.state().ram_loaders.remove(session.device_id());
-            session
-                .download_loader(&mut FileSource::open(&loader.path).await?)
-                .await?;
+            let digest =
+                download_ram_loader(session, &mut FileSource::open(&loader.path).await?).await?;
+            let device_id = session.device_id().to_owned();
+            self.remember_ram_loader(&device_id, session, digest);
             if !loader.storage.trim().is_empty() {
                 session
                     .switch_storage(parse_storage(&loader.storage)?)

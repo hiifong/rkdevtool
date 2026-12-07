@@ -185,11 +185,58 @@ impl<D: DeviceIo> DeviceSession<D> {
                 return Ok(partitions);
             }
         }
-        for (start, count) in [(0x2000, 512), (0x20, 128)] {
-            if let Ok(data) = self.read_sectors(start, count).await {
-                if start == 0x2000 && !data.starts_with(b"PARM") {
-                    continue;
+        if let Ok(data) = self.read_sectors(0x2000, 512).await {
+            if data.starts_with(b"PARM") {
+                if let Some(partitions) = formats::parse_parameter_partitions(&data)? {
+                    return Ok(partitions
+                        .into_iter()
+                        .map(|part| Partition {
+                            name: part.name,
+                            start_sector: part.start_sector,
+                            sector_count: part.sector_count,
+                        })
+                        .collect());
                 }
+            }
+        }
+        // Some boards store a CRC-protected U-Boot environment at LBA 0
+        // instead of GPT/PARM. Probe bounded, complete environment images.
+        if let Ok(data) = self.read_sectors(0, 512).await {
+            for length in [4, 8, 16, 32, 64, 128, 256].map(|kib| kib * 1024) {
+                if let Some(partitions) = formats::parse_uboot_env_partitions(&data[..length])? {
+                    let sectors = u64::from(self.device.flash_info().await?.sectors());
+                    for partition in &partitions {
+                        let end = partition
+                            .sector_count
+                            .and_then(|count| partition.start_sector.checked_add(count))
+                            .unwrap_or(sectors);
+                        if partition.start_sector >= sectors || end > sectors {
+                            return Err(Error::invalid(format!(
+                                "U-Boot env partition {} is outside flash",
+                                partition.name
+                            )));
+                        }
+                    }
+                    return Ok(partitions
+                        .into_iter()
+                        .map(|part| Partition {
+                            name: part.name,
+                            start_sector: part.start_sector,
+                            sector_count: part.sector_count,
+                        })
+                        .collect());
+                }
+            }
+        }
+        // Unmarked legacy text may overlap env data. Only try it after a
+        // complete, checksum-validated environment has had priority, and
+        // require a CMDLINE record so damaged env data cannot bypass its CRC.
+        if let Ok(data) = self.read_sectors(0x20, 128).await {
+            let is_parameter = String::from_utf8_lossy(&data)
+                .split(['\0', '\n', '\r'])
+                .filter_map(|line| line.split_once(':'))
+                .any(|(key, _)| key.trim() == "CMDLINE");
+            if is_parameter {
                 if let Some(partitions) = formats::parse_parameter_partitions(&data)? {
                     return Ok(partitions
                         .into_iter()
@@ -203,7 +250,7 @@ impl<D: DeviceIo> DeviceSession<D> {
             }
         }
         Err(Error::invalid(
-            "No GPT or Rockchip parameter partition table found",
+            "No GPT, Rockchip parameter or U-Boot env partition table found",
         ))
     }
 
@@ -798,7 +845,7 @@ impl<D: DeviceIo> DeviceSession<D> {
         }
         self.event(
             "completed",
-            None,
+            plan.source_target.as_deref(),
             total,
             Some(total),
             "Firmware write completed",

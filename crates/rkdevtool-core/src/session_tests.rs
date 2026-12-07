@@ -354,6 +354,187 @@ fn traced_loader_session(
     (session, trace)
 }
 
+fn uboot_env_image() -> Vec<u8> {
+    let variables = b"blkdevparts=mmcblk0:32K(env),512K@32K(idblock),512K(uboot_a),512K(uboot_b),256K(misc),32M(boot_a),32M(boot_b),512M(system_a),512M(system_b),64M(userdata),1G(media),-(disk)\0sys_bootargs= rk_dm_root=1 rk_dma_heap_cma=96M\0sd_parts=mmcblk0:16K@512(env),512K@32K(idblock),4M(uboot)\0\0";
+    let mut image = vec![0; 32 * 1024];
+    // CRC from a real RV1106 environment, including all trailing padding.
+    image[..4].copy_from_slice(&0x864a_a59du32.to_le_bytes());
+    image[4..4 + variables.len()].copy_from_slice(variables);
+    image
+}
+
+#[test]
+fn reads_uboot_env_partitions_from_lba_zero_without_mutating_the_device() {
+    block_on(async {
+        let mut device = MockDevice::new();
+        device.sectors = 0x0080_0000;
+        let env = uboot_env_image();
+        device.data[..env.len()].copy_from_slice(&env);
+        let mut session = DeviceSession::new("a", device);
+        let partitions = session.partitions().await.unwrap();
+        let ranges: Vec<_> = partitions
+            .iter()
+            .map(|part| (part.name.as_str(), part.start_sector, part.sector_count))
+            .collect();
+        assert_eq!(
+            ranges,
+            [
+                ("env", 0, Some(0x40)),
+                ("idblock", 0x40, Some(0x400)),
+                ("uboot_a", 0x440, Some(0x400)),
+                ("uboot_b", 0x840, Some(0x400)),
+                ("misc", 0xc40, Some(0x200)),
+                ("boot_a", 0xe40, Some(0x10000)),
+                ("boot_b", 0x10e40, Some(0x10000)),
+                ("system_a", 0x20e40, Some(0x100000)),
+                ("system_b", 0x120e40, Some(0x100000)),
+                ("userdata", 0x220e40, Some(0x20000)),
+                ("media", 0x240e40, Some(0x200000)),
+                ("disk", 0x440e40, None),
+            ]
+        );
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn reads_spi_nand_env_partitions_with_byte_units_and_a_larger_environment() {
+    block_on(async {
+        let variables = b"mtdparts=spi-nand0:256K(env),256K@256K(idblock),512K(uboot),4M(boot),30M(oem),10M(userdata),210M(rootfs)\0sys_bootargs= ubi.mtd=6 root=ubi0:rootfs rootfstype=ubifs rk_dma_heap_cma=66M\0sd_parts=mmcblk0:16K@512(env),512K@32K(idblock),4M(uboot)\0\0";
+        let mut env = vec![0; 256 * 1024];
+        env[..4].copy_from_slice(&0x7b64_e37cu32.to_le_bytes());
+        env[4..4 + variables.len()].copy_from_slice(variables);
+        let mut device = MockDevice::new();
+        device.storage = StorageIndex::SpiNand;
+        device.sectors = 0x7fc00;
+        device.data[..env.len()].copy_from_slice(&env);
+        let mut session = DeviceSession::new("a", device);
+        let partitions = session.partitions().await.unwrap();
+        assert_eq!(
+            partitions
+                .iter()
+                .map(|part| (part.name.as_str(), part.start_sector, part.sector_count))
+                .collect::<Vec<_>>(),
+            [
+                ("env", 0, Some(0x200)),
+                ("idblock", 0x200, Some(0x200)),
+                ("uboot", 0x400, Some(0x400)),
+                ("boot", 0x800, Some(0x2000)),
+                ("oem", 0x2800, Some(0xf000)),
+                ("userdata", 0x11800, Some(0x5000)),
+                ("rootfs", 0x16800, Some(0x69000)),
+            ]
+        );
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn crc_checked_env_precedes_an_unmarked_parameter_scan_inside_its_data() {
+    block_on(async {
+        for (table, checksum, boot_start, boot_count, rootfs_start) in [
+            (
+                "mtdparts=spi-nand0:512K@32K(boot),-(rootfs)",
+                0xbe59_2bd7u32,
+                64,
+                1024,
+                1088,
+            ),
+            (
+                "mtdparts=spi-nand0:512@1024(boot),512@1536(rootfs)",
+                0x89fe_bd03,
+                2,
+                1,
+                3,
+            ),
+        ] {
+            let mut device = MockDevice::new();
+            let mut env = vec![0; 32 * 1024];
+            env[4..16 * 1024].fill(b'a');
+            env[4..12].copy_from_slice(b"padding=");
+            // Place the real table after LBA 0x20, inside a larger environment.
+            let offset = 16 * 1024 + 1;
+            env[offset..offset + table.len()].copy_from_slice(table.as_bytes());
+            env[..4].copy_from_slice(&checksum.to_le_bytes());
+            device.data[..env.len()].copy_from_slice(&env);
+            let mut session = DeviceSession::new("a", device);
+            let partitions = session.partitions().await.unwrap();
+            assert_eq!(partitions.len(), 2);
+            assert_eq!(partitions[0].name, "boot");
+            assert_eq!(partitions[0].start_sector, boot_start);
+            assert_eq!(partitions[0].sector_count, Some(boot_count));
+            assert_eq!(partitions[1].name, "rootfs");
+            assert_eq!(partitions[1].start_sector, rootfs_start);
+            assert_eq!(session.device_mut().mutations(), 0);
+
+            // A damaged environment must not bypass its CRC through the raw
+            // legacy probe and reinterpret byte addresses as hex sectors.
+            env[0] ^= 1;
+            let mut device = MockDevice::new();
+            device.data[..env.len()].copy_from_slice(&env);
+            let mut session = DeviceSession::new("a", device);
+            assert!(session.partitions().await.is_err());
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+    });
+}
+
+#[test]
+fn invalid_env_crc_and_ranges_are_rejected_without_mutating_the_device() {
+    block_on(async {
+        for corrupt_crc in [false, true] {
+            let mut device = MockDevice::new();
+            let mut env = uboot_env_image();
+            if corrupt_crc {
+                device.sectors = 0x0080_0000;
+                env[0] ^= 1;
+            }
+            device.data[..env.len()].copy_from_slice(&env);
+            let mut session = DeviceSession::new("a", device);
+            let error = session.partitions().await.unwrap_err();
+            if !corrupt_crc {
+                assert!(error.message.contains("outside flash"), "{error}");
+            }
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+    });
+}
+
+#[test]
+fn gpt_and_parameter_partition_tables_remain_supported() {
+    block_on(async {
+        let parameter = b"CMDLINE:mtdparts=rk29xxnand:0x20@0x100(boot),-@0x120(rootfs)\n";
+        let partitions = formats::parse_parameter_partitions(parameter)
+            .unwrap()
+            .unwrap();
+        for format in ["gpt", "parm", "raw"] {
+            let mut device = MockDevice::new();
+            if format == "gpt" {
+                let tables = formats::build_gpt_tables(&partitions, device.sectors).unwrap();
+                device.data[..tables.primary.len()].copy_from_slice(&tables.primary);
+            } else if format == "parm" {
+                let offset = 0x2000 * SECTOR;
+                device.data[offset..offset + 4].copy_from_slice(b"PARM");
+                device.data[offset + 4..offset + 8]
+                    .copy_from_slice(&(parameter.len() as u32).to_le_bytes());
+                device.data[offset + 8..offset + 8 + parameter.len()].copy_from_slice(parameter);
+            } else {
+                let offset = 0x20 * SECTOR;
+                device.data[offset..offset + parameter.len()].copy_from_slice(parameter);
+            }
+            let mut session = DeviceSession::new("a", device);
+            let read = session.partitions().await.unwrap();
+            assert_eq!(read.len(), 2);
+            assert_eq!(read[0].name, "boot");
+            assert_eq!(read[0].start_sector, 0x100);
+            assert_eq!(read[0].sector_count, Some(0x20));
+            assert_eq!(read[1].name, "rootfs");
+            assert_eq!(read[1].start_sector, 0x120);
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+    });
+}
+
 #[derive(Clone, Copy)]
 enum HashReadFailure {
     Error,
@@ -497,11 +678,11 @@ fn firmware_preflight_announces_validation_before_hashing_the_package() {
 }
 
 #[test]
-fn successive_image_hashes_keep_their_batch_targets_distinct() {
+fn successive_images_keep_their_progress_targets_and_totals_distinct() {
     block_on(async {
         let (mut session, trace) = traced_loader_session(MockDevice::new());
-        for (name, sector) in [("boot", 128), ("rootfs", 256)] {
-            let mut source = MemorySource(vec![0x5a; 512]);
+        for (name, sector, size) in [("boot", 128, 512), ("rootfs", 256, 2048)] {
+            let mut source = MemorySource(vec![0x5a; size]);
             let plan = session
                 .prepare_image(
                     &mut source,
@@ -519,7 +700,7 @@ fn successive_image_hashes_keep_their_batch_targets_distinct() {
             session.execute_flash(&mut source, plan).await.unwrap();
         }
         let trace = trace.lock().unwrap();
-        for name in ["boot", "rootfs"] {
+        for (name, size) in [("boot", 512), ("rootfs", 2048)] {
             for stage in ["hash_source", "check_source"] {
                 let progress: Vec<_> = trace
                     .events
@@ -528,9 +709,25 @@ fn successive_image_hashes_keep_their_batch_targets_distinct() {
                     .collect();
                 assert_eq!(progress.len(), 2);
                 assert_eq!(progress[0].completed, 0);
-                assert_eq!((progress[1].completed, progress[1].total), (512, Some(512)));
+                assert_eq!(
+                    (progress[1].completed, progress[1].total),
+                    (size, Some(size))
+                );
             }
         }
+        let completed: Vec<_> = trace
+            .events
+            .iter()
+            .filter(|event| event.stage == "completed")
+            .map(|event| (event.target.as_deref(), event.completed, event.total))
+            .collect();
+        assert_eq!(
+            completed,
+            [
+                (Some("boot"), 512, Some(512)),
+                (Some("rootfs"), 2048, Some(2048)),
+            ]
+        );
     });
 }
 
@@ -1295,7 +1492,12 @@ fn loader_download_is_ram_only_and_reconnects_the_bound_device() {
                 .collect::<Vec<_>>(),
             [1, 2, 3, 4, 5, 6, 7]
         );
-        for (events, name) in trace.events[..4].chunks_exact(2).zip(["DDR", "UsbPlug"]) {
+        for (events, name) in trace.events[..4]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(["DDR", "UsbPlug"])
+        {
             assert!(events.iter().all(|event| event.stage == "download_loader"
                 && event.target.as_deref() == Some(name)
                 && event.total == Some(4)));
