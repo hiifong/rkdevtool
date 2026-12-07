@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="64 64 384 384" role="img" aria-labelledby="title desc">
+  <title id="title">RKDevTool · 小启灵</title>
+  <desc id="desc">一只奶白色的小幽灵，头顶卷成一小簇，笑着举起连接自己尾巴的蓝色 USB 接头。</desc>
+  <g stroke="#152541" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+    <!-- The cable is the spirit's own tail, returning as a raised USB hand. -->
+    <path d="M290 356c59 36 109 14 112-32 2-23-12-42-17-59" fill="none" stroke="#152541" stroke-width="25"/>
+    <path d="M290 356c59 36 109 14 112-32 2-23-12-42-17-59" fill="none" stroke="#2B6BF4" stroke-width="13"/>
+    <!-- A soft, asymmetrical ghost with a little rolled-up tuft. -->
+    <path d="M116 357c-11-34-9-86-3-126 10-62 37-100 83-113 17-5 37-6 56-1-11-12-13-25-7-38 40 9 66 37 67 72 26 29 35 66 32 110-2 30-1 60 7 85 7 20 18 34 9 48-9 13-28 6-40-2-8-5-12-5-20 3-18 19-36 30-54 20-12-7-16-22-31-19-17 4-25 22-43 19-16-2-19-20-32-22-14-3-25 7-33-4-7-10 1-21 9-32Z" fill="#FFF8E9"/>
+    <!-- A raised hand supports the connector rather than adding a separate tool. -->
+    <path d="M326 272c16 0 26-9 31-22 6-14 16-19 25-11 12 12 4 38-14 51-9 7-19 9-29 8" fill="#FFF8E9"/>
+    <path d="M119 284c-14 9-23 26-18 39 4 11 16 12 27 3" fill="#FFF8E9"/>
+    <!-- The USB silhouette remains plain and legible when the mascot is tiny. -->
+    <g transform="rotate(12 378 202)">
+      <path d="M355 168v-43h46v43" fill="#FFF8E9"/>
+      <path d="M347 168h62v70c0 14-10 23-23 23h-16c-13 0-23-9-23-23Z" fill="#2B6BF4"/>
+      <path d="M366 140v12m24-12v12" stroke="#FFB66B" stroke-width="9"/>
+      <path d="M367 226h22" stroke="#FFF8E9" stroke-width="7"/>
+    </g>
+  </g>
+  <!-- A wink and a tiny off-centre smile make this a character, not a robot. -->
+  <ellipse cx="179" cy="240" rx="10" ry="17" fill="#152541"/>
+  <path d="M231 240q12-14 25-1" fill="none" stroke="#152541" stroke-width="8" stroke-linecap="round"/>
+  <path d="M198 271q15 20 31-1" fill="none" stroke="#152541" stroke-width="7" stroke-linecap="round"/>
+  <ellipse cx="157" cy="269" rx="13" ry="7" fill="#FFB66B"/>
+  <ellipse cx="270" cy="267" rx="13" ry="7" fill="#FFB66B"/>
+</svg>

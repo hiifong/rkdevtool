@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "@rkdevtool/ui/i18n";
 import ThemeSwitcher from "@rkdevtool/ui/theme-switcher";
+import logoUrl from "@rkdevtool/ui/logo.svg";
 import chinese from "../../../../docs/web-guide.zh-CN.md?raw";
 import english from "../../../../docs/web-guide.en.md?raw";
 import connection from "../../../../docs/images/web-guide/connection.png";
@@ -76,7 +77,14 @@ onUnmounted(() => headerObserver?.disconnect());
     <header ref="header" class="guide-header">
       <div class="guide-header__inner">
         <a class="guide-brand" href="../">
-          <span class="guide-brand__mark" aria-hidden="true">RK</span>
+          <img
+            class="guide-brand__mark"
+            :src="logoUrl"
+            width="40"
+            height="40"
+            alt=""
+            aria-hidden="true"
+          />
           <span
             ><strong>RKDevTool</strong><small>{{ t("guide.label") }}</small></span
           >
@@ -227,16 +235,10 @@ onUnmounted(() => headerObserver?.disconnect());
   flex-shrink: 0;
 }
 .guide-brand__mark {
-  display: grid;
-  place-items: center;
+  display: block;
+  flex-shrink: 0;
   width: 40px;
   height: 40px;
-  border: 1px solid var(--color-primary);
-  border-radius: 12px;
-  background: var(--color-primary-light);
-  color: var(--color-primary);
-  font-weight: 750;
-  letter-spacing: -1px;
 }
 .guide-brand strong {
   display: block;

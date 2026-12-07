@@ -25,6 +25,80 @@ test("Vite serves the independent guide page and its module entry", { skip: !bas
 });
 
 test(
+  "Vite serves real favicon images for every page and the default icon URL",
+  { skip: !base },
+  async () => {
+    async function readIcon(url) {
+      const response = await fetch(url);
+      assert.equal(response.status, 200, `${url} must be served successfully`);
+      const mime = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (mime === "image/png") {
+        assert.deepEqual(
+          [...bytes.subarray(0, 8)],
+          [137, 80, 78, 71, 13, 10, 26, 10],
+          `${url} must contain a PNG signature`,
+        );
+        return "png";
+      }
+      assert.ok(
+        mime === "image/x-icon" || mime === "image/vnd.microsoft.icon",
+        `${url} must return a PNG or ICO image, received ${mime}`,
+      );
+      assert.ok(bytes.length >= 22, `${url} must include an ICO header and directory`);
+      assert.deepEqual(
+        [...bytes.subarray(0, 4)],
+        [0, 0, 1, 0],
+        `${url} must contain an ICO signature`,
+      );
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const count = view.getUint16(4, true);
+      assert.ok(count > 0, `${url} must include at least one icon image`);
+      assert.ok(bytes.length >= 6 + count * 16, `${url} must contain its complete ICO directory`);
+      for (let index = 0; index < count; index++) {
+        const entry = 6 + index * 16;
+        const size = view.getUint32(entry + 8, true);
+        const offset = view.getUint32(entry + 12, true);
+        assert.ok(
+          size > 0 && offset >= 6 + count * 16 && offset + size <= bytes.length,
+          `${url} must contain the image declared by ICO directory entry ${index}`,
+        );
+      }
+      return "ico";
+    }
+
+    for (const path of ["/", "/guide/", "/guide/index.html"]) {
+      const pageUrl = new URL(path, base);
+      const response = await fetch(pageUrl);
+      assert.equal(response.status, 200, `${path} must be served successfully`);
+      assert.match(response.headers.get("content-type"), /^text\/html/);
+      const html = await response.text();
+      const icons = [...html.matchAll(/<link\b[^>]*>/gi)]
+        .map(([tag]) =>
+          Object.fromEntries(
+            [...tag.matchAll(/\b([a-z][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/gi)].map(
+              ([, name, doubleQuoted, singleQuoted, unquoted]) => [
+                name.toLowerCase(),
+                doubleQuoted ?? singleQuoted ?? unquoted,
+              ],
+            ),
+          ),
+        )
+        .filter((attributes) => attributes.rel?.toLowerCase().split(/\s+/).includes("icon"));
+      assert.ok(icons.length > 0, `${path} must declare at least one favicon`);
+      const formats = [];
+      for (const icon of icons) {
+        assert.ok(icon.href, `${path} favicon must have an href`);
+        formats.push(await readIcon(new URL(icon.href, pageUrl)));
+      }
+      assert.ok(formats.includes("png"), `${path} must provide a PNG favicon`);
+    }
+
+    assert.equal(await readIcon(new URL("/favicon.ico", base)), "ico");
+  },
+);
+
+test(
   "Vite serves the actual WASM module without adding a public-asset import query",
   { skip: !base },
   async () => {

@@ -9,6 +9,7 @@
     "./theme": "./src/composables/useTheme.ts",
     "./theme-switcher": "./src/components/layout/ThemeSwitcher.vue",
     "./markdown": "./src/utils/markdown.ts",
+    "./logo.svg": "./src/assets/logo.svg",
     "./styles": "./src/styles/global.css"
   },
   "dependencies": {

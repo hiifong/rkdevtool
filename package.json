@@ -22,6 +22,7 @@
     "check": "vue-tsc --noEmit",
     "format": "node scripts/format.mjs",
     "format:check": "node scripts/format.mjs --check",
+    "generate:icons": "node scripts/generate-icons.mjs",
     "generate:contracts": "node scripts/generate-contracts.mjs",
     "check:contracts": "node scripts/generate-contracts.mjs --check",
     "check:boundaries": "node scripts/check-boundaries.mjs",

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { getClient, getPlatform } from "@rkdevtool/client";
+import logoUrl from "@rkdevtool/ui/logo.svg";
 import type { PageId } from "../../types/app";
 import type { Locale } from "../../types/locale";
 import { GITHUB_REPO_URL } from "../../constants/app";
@@ -77,8 +78,11 @@ onMounted(async () => {
 <template>
   <aside class="sidebar">
     <div class="sidebar__logo">
-      <span class="sidebar__title">RKDevTool</span>
-      <span class="sidebar__subtitle">{{ t("app.subtitle") }}</span>
+      <img class="sidebar__mark" :src="logoUrl" width="32" height="32" alt="" aria-hidden="true" />
+      <div class="sidebar__identity">
+        <span class="sidebar__title">RKDevTool</span>
+        <span class="sidebar__subtitle">{{ t("app.subtitle") }}</span>
+      </div>
     </div>
 
     <nav class="sidebar__nav">
@@ -208,9 +212,23 @@ onMounted(async () => {
 
 .sidebar__logo {
   display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 20px 0 16px;
+}
+
+.sidebar__mark {
+  display: block;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+}
+
+.sidebar__identity {
+  display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 20px 12px 16px;
+  min-width: 0;
 }
 
 .sidebar__title {
@@ -222,6 +240,7 @@ onMounted(async () => {
 .sidebar__subtitle {
   font-size: 11px;
   color: var(--color-text-muted);
+  white-space: nowrap;
 }
 
 .sidebar__nav {
