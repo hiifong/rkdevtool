@@ -266,13 +266,23 @@ fn sparse(total_blocks: u32, chunks: &[(u16, u32, Vec<u8>)]) -> MemorySource {
 }
 
 fn package(entries: &[(&str, u32, Vec<u8>)]) -> MemorySource {
+    package_with_paths(
+        &entries
+            .iter()
+            .map(|(name, start, bytes)| (*name, *name, *start, bytes.as_slice()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn package_with_paths<T: AsRef<[u8]>>(entries: &[(&str, &str, u32, T)]) -> MemorySource {
     let mut header = RkafHeader::default();
     header.num_parts = entries.len() as u32;
     let mut bytes = vec![0; UPDATE_HEADER_SIZE];
-    for (index, (name, start, payload)) in entries.iter().enumerate() {
+    for (index, (name, path, start, payload)) in entries.iter().enumerate() {
+        let payload = payload.as_ref();
         let part = &mut header.parts[index];
         part.name[..name.len()].copy_from_slice(name.as_bytes());
-        part.full_path[..name.len()].copy_from_slice(name.as_bytes());
+        part.full_path[..path.len()].copy_from_slice(path.as_bytes());
         part.part_offset = bytes.len() as u32;
         part.part_byte_count = payload.len() as u32;
         part.padded_size = payload.len().div_ceil(2048) as u32;
@@ -300,6 +310,31 @@ fn loader() -> MemorySource {
         bytes[offset + 49..offset + 53].copy_from_slice(&4u32.to_le_bytes());
     }
     MemorySource(bytes)
+}
+
+fn flashing_loader() -> Vec<u8> {
+    let mut bytes = vec![0; 102 + 4 * 57 + 16];
+    bytes[..4].copy_from_slice(b"BOOT");
+    bytes[4..6].copy_from_slice(&102u16.to_le_bytes());
+    for (table, offset, count) in [(25, 102u32, 1), (31, 159, 1), (37, 216, 2)] {
+        bytes[table] = count;
+        bytes[table + 1..table + 5].copy_from_slice(&offset.to_le_bytes());
+        bytes[table + 5] = 57;
+    }
+    for (index, name) in ["DDR", "UsbPlug", "FlashData", "FlashBoot"]
+        .iter()
+        .enumerate()
+    {
+        let offset = 102 + index * 57;
+        bytes[offset] = 57;
+        for (at, ch) in name.encode_utf16().enumerate() {
+            bytes[offset + 5 + at * 2..offset + 7 + at * 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        bytes[offset + 45..offset + 49].copy_from_slice(&(330 + index as u32 * 4).to_le_bytes());
+        bytes[offset + 49..offset + 53].copy_from_slice(&4u32.to_le_bytes());
+    }
+    bytes[330..].fill(0x5a);
+    bytes
 }
 
 fn traced_loader_session(
@@ -849,6 +884,197 @@ fn real_partition_image_overlaps_are_rejected_before_any_write() {
             .message
             .contains("overlap"));
         assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn explicit_idblock_is_written_once_and_preserves_the_packaged_ram_loader() {
+    block_on(async {
+        for (name, path, storage) in [
+            ("IdBlOcK", "Image/bootrom.bin", StorageIndex::Emmc),
+            ("bootloader", "Image/IDBLOCK.IMG", StorageIndex::SpiNor),
+        ] {
+            let loader = flashing_loader();
+            let explicit = vec![0xa5; 1024];
+            let mut source = package_with_paths(&[
+                ("loader", "Image/download.bin", u32::MAX, loader.clone()),
+                (name, path, 0x40, explicit.clone()),
+                ("boot", "Image/boot.img", 128, vec![0x77; 512]),
+            ]);
+            let mut device = MockDevice::new();
+            device.storage = storage;
+            let mut session = DeviceSession::new("a", device);
+            let plan = session
+                .prepare_flash(
+                    &mut source,
+                    FlashOptions {
+                        no_reboot: true,
+                        verify: true,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(session.device_mut().mutations(), 0);
+            assert!(plan.summary.writes_loader);
+            assert_eq!(plan.summary.images.len(), 2);
+            assert!(plan.idblock.is_none());
+            session.execute_flash(&mut source, plan).await.unwrap();
+            let device = session.device_mut();
+            assert_eq!(device.writes, [(0x40, 1024), (128, 512)]);
+            assert_eq!(&device.data[0x40 * 512..0x42 * 512], explicit);
+            assert!(device.raw_writes.is_empty());
+            assert!(device.controls.is_empty());
+            assert_eq!(device.resets, 0);
+
+            let mut ram_session = DeviceSession::new("a", MockDevice::new());
+            ram_session
+                .download_loader(&mut MemorySource(loader))
+                .await
+                .unwrap();
+            let device = ram_session.device_mut();
+            assert_eq!(device.controls, [0x471, 0x472]);
+            assert!(device.writes.is_empty());
+            assert!(device.raw_writes.is_empty());
+            assert_eq!(device.resets, 0);
+        }
+    });
+}
+
+#[test]
+fn explicit_idblock_without_a_packaged_loader_is_reported_as_a_loader_write() {
+    block_on(async {
+        let mut source = package(&[("idblock", 0x40, vec![0xa5; 1024])]);
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        let plan = session
+            .prepare_flash(&mut source, FlashOptions::default())
+            .await
+            .unwrap();
+        assert!(plan.summary.writes_loader);
+        assert!(plan.idblock.is_none());
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn missing_explicit_idblock_still_generates_and_writes_the_loader() {
+    block_on(async {
+        let loader = flashing_loader();
+        let expected = formats::boot::build_loader_idblock(&loader, true)
+            .unwrap()
+            .0;
+        let mut source = package(&[
+            ("download.bin", u32::MAX, loader),
+            ("boot", 128, vec![0x77; 512]),
+        ]);
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        let plan = session
+            .prepare_flash(
+                &mut source,
+                FlashOptions {
+                    no_reboot: true,
+                    verify: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(plan.summary.writes_loader);
+        assert_eq!(plan.idblock.as_deref(), Some(expected.as_slice()));
+        assert_eq!(session.device_mut().mutations(), 0);
+        session.execute_flash(&mut source, plan).await.unwrap();
+        let device = session.device_mut();
+        assert_eq!(device.writes, [(0x40, expected.len()), (128, 512)]);
+        assert_eq!(
+            &device.data[0x40 * 512..0x40 * 512 + expected.len()],
+            expected
+        );
+    });
+}
+
+#[test]
+fn unrelated_images_and_misplaced_idblocks_cannot_override_generated_metadata() {
+    block_on(async {
+        for (name, path, start) in [
+            ("misc", "Image/misc.img", 0x40),
+            ("idblock", "Image/idblock.img", 0x41),
+        ] {
+            let mut source = package_with_paths(&[
+                ("loader", "download.bin", u32::MAX, flashing_loader()),
+                (name, path, start, vec![0xa5; 512]),
+            ]);
+            let mut session = DeviceSession::new("a", MockDevice::new());
+            let error = session
+                .prepare_flash(&mut source, FlashOptions::default())
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("overlaps IDBlock or GPT metadata"));
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+    });
+}
+
+#[test]
+fn idblock_override_uses_the_final_partition_address() {
+    block_on(async {
+        let parameter = b"CMDLINE:mtdparts=rk29xxnand:0x20@0x41(idblock)\n".to_vec();
+        let mut source = package(&[
+            ("download.bin", u32::MAX, flashing_loader()),
+            ("idblock", 0x40, vec![0xa5; 512]),
+            ("parameter", 0, parameter),
+        ]);
+        let mut session = DeviceSession::new("a", MockDevice::new());
+        let error = session
+            .prepare_flash(&mut source, FlashOptions::default())
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("overlaps IDBlock or GPT metadata"));
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn explicit_idblock_does_not_replace_raw_nand_boot_copies() {
+    block_on(async {
+        let loader = flashing_loader();
+        let expected = formats::boot::build_loader_idblock(&loader, true)
+            .unwrap()
+            .0;
+        let mut source = package(&[
+            ("download.bin", u32::MAX, loader),
+            ("idblock", 0x40, vec![0xa5; 1024]),
+        ]);
+        let mut device = MockDevice::new();
+        device.storage = StorageIndex::SpiNand;
+        let mut session = DeviceSession::new("a", device);
+        let plan = session
+            .prepare_flash(&mut source, FlashOptions::default())
+            .await
+            .unwrap();
+        assert!(plan.summary.writes_loader);
+        assert_eq!(plan.idblock.as_deref(), Some(expected.as_slice()));
+        assert_eq!(session.device_mut().mutations(), 0);
+    });
+}
+
+#[test]
+fn explicit_idblock_preserves_gpt_and_partition_overlap_protection() {
+    block_on(async {
+        for (name, start) in [("metadata", 1), ("misc", 0x40)] {
+            let parameter =
+                b"TYPE: GPT\nCMDLINE:mtdparts=rk29xxnand:0x1000@0x2000(boot)\n".to_vec();
+            let mut source = package(&[
+                ("download.bin", u32::MAX, flashing_loader()),
+                ("idblock", 0x40, vec![0xa5; 1024]),
+                ("parameter", 0, parameter),
+                (name, start, vec![0x55; 512]),
+            ]);
+            let mut session = DeviceSession::new("a", MockDevice::new());
+            let error = session
+                .prepare_flash(&mut source, FlashOptions::default())
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("overlap"));
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
     });
 }
 

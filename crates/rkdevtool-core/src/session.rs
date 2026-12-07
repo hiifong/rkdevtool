@@ -361,6 +361,7 @@ impl<D: DeviceIo> DeviceSession<D> {
         }
         let mut images = Vec::new();
         let mut warnings = Vec::new();
+        let mut packaged_idblock = false;
         for entry in index
             .entries
             .iter()
@@ -421,12 +422,26 @@ impl<D: DeviceIo> DeviceSession<D> {
                 )
                 .await?,
             );
+            // On block storage the packaged image is already the persistent
+            // IDBlock. Raw NAND boot copies use a separate physical write path.
+            if !raw_nand && start == 0x40 && is_idblock(entry) {
+                packaged_idblock = true;
+            }
         }
         if images.is_empty() {
             return Err(Error::invalid("Firmware has no writable partition images"));
         }
         reject_overlaps(&images)?;
-        let idblock = if let Some(loader) = index.loader {
+        let idblock = if packaged_idblock {
+            self.event(
+                "prepare",
+                None,
+                0,
+                None,
+                "Using packaged IDBlock at LBA 0x40",
+            );
+            None
+        } else if let Some(loader) = index.loader {
             let entry = &index.entries[loader];
             let bytes = read_region(
                 source,
@@ -470,7 +485,7 @@ impl<D: DeviceIo> DeviceSession<D> {
             source_size: source.len(),
             source_sha256: hash,
             images: images.iter().map(|image| image.summary.clone()).collect(),
-            writes_loader: idblock.is_some(),
+            writes_loader: idblock.is_some() || packaged_idblock,
             writes_gpt: gpt.is_some(),
             total_bytes: total,
             verify: options.verify,
@@ -1272,6 +1287,15 @@ fn is_parameter(entry: &FirmwareEntry) -> bool {
             .rsplit('/')
             .next()
             .is_some_and(|name| name.eq_ignore_ascii_case("parameter.txt"))
+}
+
+fn is_idblock(entry: &FirmwareEntry) -> bool {
+    entry.name.eq_ignore_ascii_case("idblock")
+        || entry
+            .path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("idblock.img"))
 }
 
 /// Validate every RAM Loader entry without performing USB operations. Hosts can

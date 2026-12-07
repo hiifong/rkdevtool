@@ -24,6 +24,11 @@ physical board.
 | Safe explicit extraction and metadata compatibility                        | Native file tests, including symlinks, aliases, output collisions and embedded RKAF retention                                              |
 | MCP live progress, task recovery and scoped cancellation                   | SDK lifecycle tests plus executable stdio/HTTP SSE integration tests                                                                       |
 
+On block storage, a packaged `idblock.img` at LBA `0x40` takes precedence over
+the IDBlock generated from the Loader. Core fake-device tests verify its bytes
+are written once, retain the generated fallback and overlap checks, and preserve
+the separate physical boot-copy path on raw NAND.
+
 Run the relevant suites from the workspace root:
 
 ```sh
