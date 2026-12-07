@@ -109,6 +109,7 @@ async function upgrade() {
 .info-card {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
   column-gap: 16px;
   row-gap: 12px;
   padding: 20px;

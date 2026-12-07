@@ -22,19 +22,31 @@ interface DownloadForm {
   selectedRowId: number | null;
 }
 
+function createRow(id: number): PartitionRow {
+  return {
+    id,
+    enabled: true,
+    storage: "",
+    address: "0x00000000",
+    name: "",
+    path: "",
+  };
+}
+
+function isUntouchedRow(row: PartitionRow): boolean {
+  return (
+    row.enabled &&
+    row.storage === "" &&
+    row.address === "0x00000000" &&
+    row.name === "" &&
+    row.path === ""
+  );
+}
+
 function defaultForm(): DownloadForm {
   return {
     version: 1,
-    rows: [
-      {
-        id: 1,
-        enabled: true,
-        storage: "",
-        address: "0x00000000",
-        name: "Loader",
-        path: "",
-      },
-    ],
+    rows: [createRow(1)],
     forceByAddress: false,
     selectedRowId: 1,
   };
@@ -69,12 +81,12 @@ function restoreForm(): DownloadForm {
     ) {
       return defaultForm();
     }
+    const rows = form.rows.length ? form.rows : [createRow(1)];
     return {
       version: 1,
-      rows: form.rows,
+      rows,
       forceByAddress: form.forceByAddress,
-      selectedRowId:
-        form.rows.find((row) => row.id === form.selectedRowId)?.id ?? form.rows[0]?.id ?? null,
+      selectedRowId: rows.find((row) => row.id === form.selectedRowId)?.id ?? rows[0]?.id ?? null,
     };
   } catch {
     return defaultForm();
@@ -99,26 +111,23 @@ export function useDownloadForm() {
 
   function addRow() {
     const id = nextId++;
-    form.rows.push({
-      id,
-      enabled: true,
-      storage: "",
-      address: "0x00000000",
-      name: "",
-      path: "",
-    });
+    form.rows.push(createRow(id));
     form.selectedRowId ??= id;
   }
 
   function clearRows() {
-    form.rows = [];
-    form.selectedRowId = null;
-    nextId = 1;
+    form.rows = [createRow(1)];
+    form.selectedRowId = 1;
+    nextId = 2;
   }
 
   function removeRow(id: number) {
     const index = form.rows.findIndex((row) => row.id === id);
     if (index === -1) return;
+    if (form.rows.length === 1) {
+      clearRows();
+      return;
+    }
     form.rows.splice(index, 1);
     if (form.selectedRowId === id) {
       form.selectedRowId = form.rows[index]?.id ?? form.rows[index - 1]?.id ?? null;
@@ -130,6 +139,7 @@ export function useDownloadForm() {
     const storage = downloadStorageOptions.find((option) => option === table.storage?.name) ?? "";
     const updated = new Map<number, PartitionRow>();
     const added: PartitionRow[] = [];
+    const placeholders = form.rows.filter(isUntouchedRow);
 
     for (const partition of table.partitions) {
       const name = partition.name.trim().toLowerCase();
@@ -140,21 +150,28 @@ export function useDownloadForm() {
           !updated.has(row.id),
       );
       const existing =
-        matches.find((row) => row.storage === storage) ?? matches.find((row) => row.storage === "");
+        matches.find((row) => row.storage === storage) ??
+        matches.find((row) => row.storage === "") ??
+        placeholders.find((row) => !updated.has(row.id));
       const row: PartitionRow = {
-        id: existing?.id ?? nextId++,
-        enabled: existing?.enabled ?? true,
+        ...(existing ?? createRow(nextId++)),
         storage: storage || existing?.storage || "",
         address: partition.address,
         name: partition.name,
-        path: existing?.path ?? "",
       };
       if (existing) updated.set(existing.id, row);
       else added.push(row);
     }
 
-    form.rows = [...form.rows.map((row) => updated.get(row.id) ?? row), ...added];
-    form.selectedRowId ??= form.rows[0]?.id ?? null;
+    form.rows = [
+      ...form.rows
+        .filter((row) => !isUntouchedRow(row) || updated.has(row.id))
+        .map((row) => updated.get(row.id) ?? row),
+      ...added,
+    ];
+    if (!form.rows.some((row) => row.id === form.selectedRowId)) {
+      form.selectedRowId = form.rows[0]?.id ?? null;
+    }
   }
 
   const { rows, forceByAddress, selectedRowId } = toRefs(form);
