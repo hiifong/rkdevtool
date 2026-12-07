@@ -186,9 +186,12 @@ fn alias_help_keeps_canonical_command_usage() {
 
 #[test]
 fn alias_help_preserves_canonical_commands_with_an_exe_suffix() {
-    let directory = tempfile::tempdir().unwrap();
+    let source = Path::new(env!("CARGO_BIN_EXE_rkdevtool-cli"));
+    let directory = tempfile::tempdir_in(source.parent().unwrap()).unwrap();
     let executable = directory.path().join("rkdevtool-cli.exe");
-    fs::copy(env!("CARGO_BIN_EXE_rkdevtool-cli"), &executable).unwrap();
+    // A hard link avoids opening the executable for writing while other tests
+    // spawn processes, which can cause ETXTBSY on Linux after a concurrent fork.
+    fs::hard_link(source, &executable).unwrap();
     assert_canonical_alias_help(&executable);
 }
 
