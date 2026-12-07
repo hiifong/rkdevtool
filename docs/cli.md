@@ -17,8 +17,8 @@ Download `rkdevtool-cli_<version>_<target>.tar.gz` from
 | Linux x64           | `x86_64-unknown-linux-gnu`  |
 | Linux ARM64         | `aarch64-unknown-linux-gnu` |
 
-For example, `rkdevtool-cli_0.17.0-beta2_aarch64-apple-darwin.tar.gz` is the
-Apple Silicon archive for version `0.17.0-beta2`. The version is read from the
+For example, `rkdevtool-cli_0.17.0-beta3_aarch64-apple-darwin.tar.gz` is the
+Apple Silicon archive for version `0.17.0-beta3`. The version is read from the
 Rust CLI package during packaging.
 
 The Linux ARM64 archive is `rkdevtool-cli_<version>_aarch64-unknown-linux-gnu.tar.gz`
