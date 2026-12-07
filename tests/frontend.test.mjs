@@ -179,6 +179,30 @@ test("firmware progress retains separate stages, partitions and operations", () 
   assert.equal(state.logs.value[4].progressId, "op2:write:rootfs");
 });
 
+test("Loader text progress retains each transfer and updates USB readiness on its own line", () => {
+  const state = createAppState();
+  state.appendLog("Downloading DDR: 0 B / 4.00 KiB (0%)", "default", true, "op1:DDR");
+  const ddrId = state.logs.value[0].id;
+  state.appendLog("DDR downloaded: 4.00 KiB / 4.00 KiB (100%)", "default", true, "op1:DDR");
+  state.appendLog("Downloading UsbPlug: 0 B / 8.00 KiB (0%)", "default", true, "op1:UsbPlug");
+  assert.equal(state.logs.value[0].id, ddrId);
+  state.appendLog("UsbPlug downloaded: 8.00 KiB / 8.00 KiB (100%)", "default", true, "op1:UsbPlug");
+  state.appendLog("Waiting for USB connection", "default", true, "op1:ready");
+  assert.deepEqual(
+    state.logs.value.map((log) => log.text),
+    [
+      "DDR downloaded: 4.00 KiB / 4.00 KiB (100%)",
+      "UsbPlug downloaded: 8.00 KiB / 8.00 KiB (100%)",
+      "Waiting for USB connection",
+    ],
+  );
+  const readyId = state.logs.value[2].id;
+  state.appendLog("RAM Loader is ready (100%)", "default", true, "op1:ready");
+  assert.equal(state.logs.value.length, 3);
+  assert.equal(state.logs.value[2].id, readyId);
+  assert.equal(state.logs.value[2].text, "RAM Loader is ready (100%)");
+});
+
 test("interleaved write and verify progress updates its own row around ordinary logs", () => {
   const state = createAppState();
   state.appendLog("Writing rootfs (10%)", "default", true, "op1:write:rootfs");

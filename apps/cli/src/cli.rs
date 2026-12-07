@@ -530,7 +530,8 @@ fn write_event(
             if let Some(progress) = &event.progress {
                 let bytes = matches!(
                     progress.stage.as_str(),
-                    "hash_source"
+                    "download_loader"
+                        | "hash_source"
                         | "check_source"
                         | "write_partition"
                         | "write_gpt"
@@ -907,16 +908,19 @@ mod tests {
         event.progress.as_mut().unwrap().stage = "download_loader".into();
         let mut output = Vec::new();
         write_event(&mut output, &event, Progress::Plain, false).unwrap();
-        assert!(!String::from_utf8(output).unwrap().contains("KiB"));
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "download_loader (boot): 1.00 KiB/2.00 KiB\n"
+        );
         let mut output = Vec::new();
         write_event(&mut output, &event, Progress::Off, true).unwrap();
         assert!(output.is_empty());
     }
 
     #[test]
-    fn source_hash_and_recheck_progress_use_bytes_and_rewrite_the_terminal_line() {
+    fn byte_progress_stages_use_units_and_rewrite_the_terminal_line() {
         let total = 2 << 20;
-        for stage in ["hash_source", "check_source"] {
+        for stage in ["download_loader", "hash_source", "check_source"] {
             let mut plain = Vec::new();
             let mut terminal = Vec::new();
             let mut jsonl = Vec::new();

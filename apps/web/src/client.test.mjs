@@ -461,30 +461,78 @@ test("source hashing and checking advance byte progress in separate compact UI r
   assert.equal(prepared.text, "All images and flash ranges passed preflight (100%)");
 });
 
-test("RAM transfer and readiness completion update their own Loader phase", async () => {
+test("Loader entries retain separate byte text and readiness updates its waiting phase", async () => {
   const f = fixture();
   const logs = [];
   f.original.usbVersionSubminor = 0;
   f.controls.loaderEvents = [
+    {
+      stage: "download_loader",
+      target: "DDR",
+      completed: 0,
+      total: 1024,
+      message: "Downloading DDR",
+    },
+    {
+      stage: "download_loader",
+      target: "DDR",
+      completed: 1024,
+      total: 1024,
+      message: "DDR downloaded",
+    },
+    {
+      stage: "download_loader",
+      target: "UsbPlug",
+      completed: 0,
+      total: 2048,
+      message: "Downloading UsbPlug",
+    },
+    {
+      stage: "download_loader",
+      target: "UsbPlug",
+      completed: 2048,
+      total: 2048,
+      message: "UsbPlug downloaded",
+    },
     {
       stage: "loader_transferred",
       completed: 1,
       total: 1,
       message: "RAM Loader transfer completed",
     },
-    { stage: "waiting_for_loader", completed: 0, total: 120, message: "Waiting for Loader" },
+    { stage: "waiting_for_loader", completed: 0, total: null, message: "Waiting for Loader" },
+    { stage: "waiting_for_loader", completed: 1, total: null, message: "Waiting for Loader" },
     { stage: "loader_ready", completed: 1, total: 1, message: "RAM Loader is ready" },
   ];
   await f.client.onLog((event) => logs.push(event));
   await f.connect();
   await f.client.downloadBoot(f.file("MiniLoaderAll.bin"));
-  const progress = logs.filter((event) => event.progress_id);
-  assert.equal(progress.length, 4);
-  assert.equal(progress[0].progress_id, progress[1].progress_id);
-  assert.equal(progress[2].progress_id, progress[3].progress_id);
-  assert.notEqual(progress[0].progress_id, progress[2].progress_id);
-  assert.match(progress[1].text, /100%/);
-  assert.match(progress[3].text, /100%/);
+  const phases = ["DDR", "UsbPlug"].map((target) =>
+    logs.filter((event) => event.progress_id && JSON.parse(event.progress_id)[2] === target),
+  );
+  for (const phase of phases) {
+    assert.equal(phase.length, 2);
+    assert.equal(phase[0].progress_id, phase[1].progress_id);
+    assert.equal(JSON.parse(phase[0].progress_id)[1], "download_loader");
+    assert.match(phase[0].text, /0 B.*0%/);
+    assert.match(phase[1].text, /KiB.*100%/);
+  }
+  assert.match(phases[0][1].text, /1\.00 KiB \/ 1\.00 KiB \(100%\)/);
+  assert.match(phases[1][1].text, /2\.00 KiB \/ 2\.00 KiB \(100%\)/);
+  assert.notEqual(phases[0][0].progress_id, phases[1][0].progress_id);
+  const transferred = logs.find((event) => event.text === "RAM Loader transfer completed");
+  assert.equal(transferred.progress_id, undefined);
+  assert.equal(transferred.update, false);
+  const waiting = logs.filter((event) => event.text === "Waiting for Loader");
+  assert.equal(waiting.length, 2);
+  for (const event of waiting) {
+    assert.equal(event.progress_id, waiting[0].progress_id);
+    assert.doesNotMatch(event.text, /%/);
+  }
+  const ready = logs.find((event) => event.text === "RAM Loader is ready (100%)");
+  assert.equal(ready.progress_id, waiting[0].progress_id);
+  assert.notEqual(ready.progress_id, phases[1][0].progress_id);
+  assert.match(ready.text, /100%/);
 });
 
 test("browser progress shows step percentages and byte or erase counts without ellipses", async () => {

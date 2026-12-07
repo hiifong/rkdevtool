@@ -132,13 +132,22 @@ function quantity(value: number): string {
 }
 
 function operationLog(event: BrowserOperationEvent, operationId: string): ToolLogEvent {
-  const total = event.total;
+  const loaderPhase = ["download_loader", "waiting_for_loader", "loader_ready"].includes(
+    event.stage,
+  );
+  const total = event.stage === "waiting_for_loader" ? null : event.total;
+  const determinate =
+    !["idblock_retry", "loader_transferred"].includes(event.stage) &&
+    total !== undefined &&
+    total !== null &&
+    total > 0;
   let text = event.message;
-  if (event.stage !== "idblock_retry" && total !== undefined && total !== null && total > 0) {
-    if (event.target) text += ` [${event.target}]`;
+  if (event.target && (loaderPhase || determinate)) text += ` [${event.target}]`;
+  if (determinate) {
     const percent = Math.min(100, Math.floor((event.completed / total) * 100));
     if (
       [
+        "download_loader",
         "hash_source",
         "check_source",
         "write_idblock",
@@ -153,14 +162,8 @@ function operationLog(event: BrowserOperationEvent, operationId: string): ToolLo
     } else if (event.stage === "erase") text += `: ${event.completed} / ${total} (${percent}%)`;
     else text += ` (${percent}%)`;
   }
-  const update =
-    event.stage !== "idblock_retry" && total !== undefined && total !== null && total > 0;
-  const stage =
-    event.stage === "loader_transferred"
-      ? "download_loader"
-      : event.stage === "loader_ready"
-        ? "waiting_for_loader"
-        : event.stage;
+  const update = loaderPhase || determinate;
+  const stage = event.stage === "loader_ready" ? "waiting_for_loader" : event.stage;
   return {
     text,
     level: event.error ? "error" : "default",

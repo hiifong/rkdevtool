@@ -267,18 +267,30 @@ fn log_event(event: TaskEvent) -> Option<ToolLogEvent> {
         if let Some(partition) = &progress.partition {
             text.push_str(&format!(" [{partition}]"));
         }
-        if let Some(total) = progress
-            .total
-            .filter(|total| *total > 0 && progress.stage != "idblock_retry")
-        {
+        let loader_phase = matches!(
+            progress.stage.as_str(),
+            "download_loader" | "waiting_for_loader" | "loader_ready"
+        );
+        let stage = if progress.stage == "loader_ready" {
+            "waiting_for_loader"
+        } else {
+            progress.stage.as_str()
+        };
+        if loader_phase {
+            progress_id = Some(
+                serde_json::to_string(&(&event.task_id, stage, &progress.partition))
+                    .expect("progress key is serializable"),
+            );
+            update = true;
+        }
+        if let Some(total) = progress.total.filter(|total| {
+            *total > 0
+                && !matches!(
+                    progress.stage.as_str(),
+                    "idblock_retry" | "loader_transferred" | "waiting_for_loader"
+                )
+        }) {
             let percent = (progress.completed.saturating_mul(100) / total).min(100);
-            // RAM transfer and handshake completion finish their respective
-            // stage rows instead of leaving a preceding zero-percent row.
-            let stage = match progress.stage.as_str() {
-                "loader_transferred" => "download_loader",
-                "loader_ready" => "waiting_for_loader",
-                other => other,
-            };
             progress_id = Some(
                 serde_json::to_string(&(&event.task_id, stage, &progress.partition))
                     .expect("progress key is serializable"),
@@ -290,7 +302,8 @@ fn log_event(event: TaskEvent) -> Option<ToolLogEvent> {
                 ));
             } else if matches!(
                 progress.stage.as_str(),
-                "hash_source"
+                "download_loader"
+                    | "hash_source"
                     | "check_source"
                     | "write_idblock"
                     | "write_gpt"
@@ -448,6 +461,17 @@ mod log_tests {
         total: u64,
         message: &str,
     ) -> ToolLogEvent {
+        progress_with_optional_total(task, stage, partition, completed, Some(total), message)
+    }
+
+    fn progress_with_optional_total(
+        task: &str,
+        stage: &str,
+        partition: Option<&str>,
+        completed: u64,
+        total: Option<u64>,
+        message: &str,
+    ) -> ToolLogEvent {
         log_event(TaskEvent {
             task_id: task.into(),
             sequence: 1,
@@ -455,7 +479,7 @@ mod log_tests {
             progress: Some(TaskProgress {
                 stage: stage.into(),
                 completed,
-                total: Some(total),
+                total,
                 partition: partition.map(str::to_string),
             }),
             message: Some(message.into()),
@@ -492,16 +516,37 @@ mod log_tests {
     }
 
     #[test]
-    fn reliable_loader_completion_finishes_its_stage_without_byte_units() {
-        let download = progress("a", "download_loader", None, 0);
+    fn loader_entries_keep_separate_byte_progress_and_wait_for_readiness() {
+        let ddr = progress("a", "download_loader", Some("DDR"), 0);
+        let ddr_done = progress("a", "download_loader", Some("DDR"), 1024);
+        let usbplug = progress("a", "download_loader", Some("UsbPlug"), 0);
+        assert_eq!(ddr.progress_id, ddr_done.progress_id);
+        assert_ne!(ddr.progress_id, usbplug.progress_id);
+        assert!(ddr.text.contains("0 B / 1.00 KiB (0%)"));
+        assert!(ddr_done.text.contains("1.00 KiB / 1.00 KiB (100%)"));
+
         let transferred = progress("a", "loader_transferred", None, 1024);
-        assert_eq!(download.progress_id, transferred.progress_id);
-        assert!(transferred.text.ends_with("(100%)"));
-        assert!(!transferred.text.contains("KiB"));
-        assert_eq!(
-            progress("a", "waiting_for_loader", None, 0).progress_id,
-            progress("a", "loader_ready", None, 1024).progress_id
-        );
+        assert!(!transferred.update);
+        assert!(transferred.progress_id.is_none());
+        assert!(!transferred.text.contains('%'));
+
+        let ready = progress("a", "loader_ready", None, 1024);
+        for total in [None, Some(120)] {
+            let waiting = progress_with_optional_total(
+                "a",
+                "waiting_for_loader",
+                None,
+                1,
+                total,
+                "Waiting for Loader",
+            );
+            assert!(waiting.update);
+            assert_eq!(waiting.progress_id, ready.progress_id);
+            assert_ne!(waiting.progress_id, ddr.progress_id);
+            assert!(!waiting.text.contains('%'));
+        }
+        assert!(ready.text.ends_with("(100%)"));
+        assert!(!ready.text.contains("KiB"));
         for stage in ["reboot", "idblock_retry"] {
             assert!(!progress("a", stage, None, 1024).text.contains("KiB"));
         }

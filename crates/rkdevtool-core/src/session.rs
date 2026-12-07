@@ -237,6 +237,13 @@ impl<D: DeviceIo> DeviceSession<D> {
             Some(1),
             "RAM Loader transfer completed; waiting for USB connection",
         );
+        self.event(
+            "waiting_for_loader",
+            None,
+            0,
+            None,
+            "Waiting for the selected Loader",
+        );
         self.device.sleep(Duration::from_secs(1)).await?;
         self.device.reconnect().await?;
         let mut last = None;
@@ -254,7 +261,7 @@ impl<D: DeviceIo> DeviceSession<D> {
                 "waiting_for_loader",
                 None,
                 attempt,
-                Some(120),
+                None,
                 "Waiting for the selected Loader",
             );
             self.device.sleep(Duration::from_millis(250)).await?;
@@ -291,12 +298,18 @@ impl<D: DeviceIo> DeviceSession<D> {
             let name = String::from_utf16_lossy(&entry.name)
                 .trim_end_matches('\0')
                 .to_owned();
+            let name = if name.trim().is_empty() {
+                format!("RAM 0x{area:03x} #{}", index + 1)
+            } else {
+                name
+            };
+            let total = data.len() as u64;
             self.event(
                 "download_loader",
-                None,
-                index as u64,
-                Some(table.count as u64),
-                &name,
+                Some(&name),
+                0,
+                Some(total),
+                format!("Downloading {name}"),
             );
             self.device
                 .write_maskrom_area(area, data)
@@ -315,6 +328,13 @@ impl<D: DeviceIo> DeviceSession<D> {
                     .sleep(Duration::from_millis(u64::from(entry.data_delay)))
                     .await?;
             }
+            self.event(
+                "download_loader",
+                Some(&name),
+                total,
+                Some(total),
+                format!("{name} downloaded"),
+            );
         }
         Ok(())
     }

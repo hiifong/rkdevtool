@@ -306,6 +306,9 @@ fn loader() -> MemorySource {
         bytes[table + 1..table + 5].copy_from_slice(&(offset as u32).to_le_bytes());
         bytes[table + 5] = 57;
         bytes[offset] = 57;
+        for (at, word) in ["DDR", "UsbPlug"][index].encode_utf16().enumerate() {
+            bytes[offset + 5 + at * 2..offset + 7 + at * 2].copy_from_slice(&word.to_le_bytes());
+        }
         bytes[offset + 45..offset + 49].copy_from_slice(&(216 + index as u32 * 4).to_le_bytes());
         bytes[offset + 49..offset + 53].copy_from_slice(&4u32.to_le_bytes());
     }
@@ -1273,8 +1276,11 @@ fn loader_download_is_ram_only_and_reconnects_the_bound_device() {
                 LoaderStep::Event("download_loader".into()),
                 LoaderStep::Transfer(0x471),
                 LoaderStep::Event("download_loader".into()),
+                LoaderStep::Event("download_loader".into()),
                 LoaderStep::Transfer(0x472),
+                LoaderStep::Event("download_loader".into()),
                 LoaderStep::Event("loader_transferred".into()),
+                LoaderStep::Event("waiting_for_loader".into()),
                 LoaderStep::Sleep,
                 LoaderStep::Reconnect,
                 LoaderStep::FlashInfo,
@@ -1287,9 +1293,18 @@ fn loader_download_is_ram_only_and_reconnects_the_bound_device() {
                 .iter()
                 .map(|event| event.sequence)
                 .collect::<Vec<_>>(),
-            [1, 2, 3, 4]
+            [1, 2, 3, 4, 5, 6, 7]
         );
-        let transferred = &trace.events[2];
+        for (events, name) in trace.events[..4].chunks_exact(2).zip(["DDR", "UsbPlug"]) {
+            assert!(events.iter().all(|event| event.stage == "download_loader"
+                && event.target.as_deref() == Some(name)
+                && event.total == Some(4)));
+            assert_eq!(events[0].completed, 0);
+            assert_eq!(events[1].completed, 4);
+            assert_eq!(events[0].message, format!("Downloading {name}"));
+            assert_eq!(events[1].message, format!("{name} downloaded"));
+        }
+        let transferred = &trace.events[4];
         assert_eq!(transferred.target, None);
         assert_eq!(transferred.completed, 1);
         assert_eq!(transferred.total, Some(1));
@@ -1298,6 +1313,62 @@ fn loader_download_is_ram_only_and_reconnects_the_bound_device() {
             "RAM Loader transfer completed; waiting for USB connection"
         );
         assert!(transferred.error.is_none());
+        let waiting = &trace.events[5];
+        assert_eq!(waiting.stage, "waiting_for_loader");
+        assert_eq!(waiting.target, None);
+        assert_eq!(waiting.total, None);
+        assert_eq!(waiting.completed, 0);
+    });
+}
+
+#[test]
+fn unnamed_ram_entries_have_distinct_progress_targets() {
+    block_on(async {
+        let (mut session, trace) = traced_loader_session(MockDevice::new());
+        let mut source = loader();
+        for offset in [102, 159] {
+            source.0[offset + 5..offset + 45].fill(0);
+        }
+        session.download_loader(&mut source).await.unwrap();
+        let trace = trace.lock().unwrap();
+        let targets: Vec<_> = trace
+            .events
+            .iter()
+            .filter(|event| event.stage == "download_loader")
+            .map(|event| event.target.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                "RAM 0x471 #1",
+                "RAM 0x471 #1",
+                "RAM 0x472 #1",
+                "RAM 0x472 #1"
+            ]
+        );
+    });
+}
+
+#[test]
+fn loader_readiness_retries_do_not_claim_transfer_percentages_or_completion() {
+    block_on(async {
+        let mut device = MockDevice::new();
+        device.sectors = 0;
+        let (mut session, trace) = traced_loader_session(device);
+        let error = session.download_loader(&mut loader()).await.unwrap_err();
+        assert_eq!(error.message, "Loader reports empty flash");
+        let trace = trace.lock().unwrap();
+        let waiting: Vec<_> = trace
+            .events
+            .iter()
+            .filter(|event| event.stage == "waiting_for_loader")
+            .collect();
+        assert_eq!(waiting.len(), 121);
+        assert!(waiting.iter().all(|event| event.total.is_none()));
+        assert!(trace
+            .events
+            .iter()
+            .all(|event| event.stage != "loader_ready"));
     });
 }
 
@@ -1326,6 +1397,7 @@ fn failed_ram_transfer_never_reports_loader_transferred_or_reconnects() {
             if area == 0x472 {
                 expected.extend([
                     LoaderStep::Event("download_loader".into()),
+                    LoaderStep::Event("download_loader".into()),
                     LoaderStep::Transfer(0x472),
                 ]);
             }
@@ -1334,6 +1406,12 @@ fn failed_ram_transfer_never_reports_loader_transferred_or_reconnects() {
                 .events
                 .iter()
                 .all(|event| event.stage == "download_loader"));
+            let failed = trace.events.last().unwrap();
+            assert_eq!(
+                failed.target.as_deref(),
+                Some(if area == 0x471 { "DDR" } else { "UsbPlug" })
+            );
+            assert_eq!((failed.completed, failed.total), (0, Some(4)));
         }
     });
 }
@@ -1358,15 +1436,20 @@ fn reconnect_failure_preserves_transfer_checkpoint_without_reporting_loader_read
                 LoaderStep::Event("download_loader".into()),
                 LoaderStep::Transfer(0x471),
                 LoaderStep::Event("download_loader".into()),
+                LoaderStep::Event("download_loader".into()),
                 LoaderStep::Transfer(0x472),
+                LoaderStep::Event("download_loader".into()),
                 LoaderStep::Event("loader_transferred".into()),
+                LoaderStep::Event("waiting_for_loader".into()),
                 LoaderStep::Sleep,
                 LoaderStep::Reconnect,
             ]
         );
-        assert_eq!(trace.events.len(), 3);
-        assert_eq!(trace.events[2].sequence, 3);
-        assert_eq!(trace.events[2].stage, "loader_transferred");
+        assert_eq!(trace.events.len(), 6);
+        assert_eq!(trace.events[4].sequence, 5);
+        assert_eq!(trace.events[4].stage, "loader_transferred");
+        assert_eq!(trace.events[5].stage, "waiting_for_loader");
+        assert_eq!(trace.events[5].total, None);
     });
 }
 
