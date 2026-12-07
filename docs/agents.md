@@ -49,6 +49,14 @@ owner's `--allow-write` configuration and the tool call's `confirmed: true`.
 The server can further restrict targets with repeatable `--device` arguments.
 Plan IDs identify validated input; they are not access tokens or authorization.
 
+The additional `detect_secure_mode`, `clear_serial`, `export_serial_log` and
+`switch_usb3` tools also use the Rust backend. Secure-mode detection is a
+read-only Maskrom query. Serial clearing and USB3 switching mutate device state;
+serial log export creates a host file, so all three require the existing write
+policy and confirmation. Follow their operation progress and terminal outcome
+as for other device tasks. USB3 re-enumeration must retain the exact target; do
+not substitute another connected board.
+
 For a firmware upgrade, use discovery and inspection, prepare a plan, resolve
 `needs_loader` or storage selection explicitly, prepare a ready plan, and execute
 it with a stable idempotency key. Long operations should use background mode so

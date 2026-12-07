@@ -26,10 +26,6 @@ export async function buildExtractOutputDir(
   return getPlatform().join(parentDir, buildExtractDirName(firmwarePath));
 }
 
-export async function buildSerialLogPath(parentDir: string): Promise<string> {
-  return getPlatform().join(parentDir, buildSerialLogFileName());
-}
-
 export function buildExportImageFileName(date = new Date()): string {
   return `rkdevtool_dump_${formatExtractTimestamp(date)}.img`;
 }

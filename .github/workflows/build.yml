@@ -123,15 +123,6 @@ jobs:
           echo "CERT_ID=$CERT_ID" >> $GITHUB_ENV
           echo "Certificate imported."
 
-      - name: Sign bundled macOS tools
-        if: matrix.platform == 'macos-latest'
-        run: |
-          TOOL="apps/desktop/src-tauri/bin/mac/upgrade_tool"
-          if [ -f "$TOOL" ]; then
-            codesign --force --sign "$CERT_ID" --options runtime --timestamp "$TOOL"
-            codesign --verify --verbose "$TOOL"
-          fi
-
       - name: Install frontend dependencies
         run: npm ci
 

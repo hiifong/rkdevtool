@@ -13,6 +13,7 @@ export type DeviceQuery =
   | "flash_id"
   | "flash_info"
   | "capability"
+  | "secure_mode"
   | "storage"
   | "partitions"
   | "test";
@@ -90,6 +91,19 @@ export type OperationRequest =
       device_id: string;
       operation: "switch_storage";
       storage: string;
+    }
+  | {
+      device_id: string;
+      operation: "clear_serial";
+    }
+  | {
+      device_id: string;
+      operation: "export_serial_log";
+      path: string;
+    }
+  | {
+      device_id: string;
+      operation: "switch_usb3";
     };
 
 export type PreparedOperation = {

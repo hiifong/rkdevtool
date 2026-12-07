@@ -1,4 +1,3 @@
-import { reactive } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createDesktopAdbClient } from "./adb";
@@ -86,14 +85,13 @@ function hex(bytes: number[]): string {
 
 /** All desktop IPC is contained in this adapter. */
 export function createDesktopClient(ipc: DesktopIpc = defaultIpc): AppClient {
-  const capabilities = reactive<ClientCapabilities>({
+  const capabilities: ClientCapabilities = {
     connect: false,
     directoryExtraction: true,
     exportImage: true,
-    legacyTools: false,
     appUpdates: true,
     nativePaths: true,
-  });
+  };
   const call = <T>(command: string, args?: Record<string, unknown>) =>
     callIpc<T>(ipc, command, args);
   let observedSnapshot: DeviceSnapshot | undefined;
@@ -147,6 +145,7 @@ export function createDesktopClient(ipc: DesktopIpc = defaultIpc): AppClient {
       "read-flash-info": "flash_info",
       "read-capability": "capability",
       "test-device": "test",
+      "detect-secure-mode": "secure_mode",
     } as const;
     const query = queries[action as keyof typeof queries];
     if (query) return publish(JSON.stringify(await run({ operation: "query", query })));
@@ -188,15 +187,13 @@ export function createDesktopClient(ipc: DesktopIpc = defaultIpc): AppClient {
         }),
       );
     }
-    if (
-      ["clear-serial", "detect-secure-mode", "export-serial-log", "switch-usb3"].includes(action)
-    ) {
-      const result = await call<{ output: string }>("run_legacy", {
-        deviceId: await selected(),
-        action,
-        params,
-      });
-      return result.output;
+    if (action === "clear-serial") return JSON.stringify(await run({ operation: "clear_serial" }));
+    if (action === "switch-usb3") return JSON.stringify(await run({ operation: "switch_usb3" }));
+    if (action === "export-serial-log") {
+      if (!params.output_path?.trim()) throw new Error("Output path is required");
+      return JSON.stringify(
+        await run({ operation: "export_serial_log", path: params.output_path }),
+      );
     }
     throw new Error(`Unsupported action: ${action}`);
   }
@@ -204,16 +201,7 @@ export function createDesktopClient(ipc: DesktopIpc = defaultIpc): AppClient {
     adb: createDesktopAdbClient(ipc),
     capabilities,
     connect: async () => {},
-    getToolInfo: async () => {
-      try {
-        const info = await call<ToolInfo>("get_tool_info");
-        capabilities.legacyTools = info.legacy_available === true;
-        return info;
-      } catch (error) {
-        capabilities.legacyTools = false;
-        throw error;
-      }
-    },
+    getToolInfo: () => call<ToolInfo>("get_tool_info"),
     listDevices: async () => observe(await call<DeviceSnapshot>("get_device_snapshot")),
     selectDevice: async (locationId) =>
       observe(await call<DeviceSnapshot>("select_device", { locationId })),

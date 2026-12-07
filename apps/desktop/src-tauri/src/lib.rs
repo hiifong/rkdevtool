@@ -5,10 +5,8 @@ use adb::{adb_cancel, adb_run, adb_save_screenshot, adb_terminal_input, AdbState
 use rkdevtool_adb::AdbService;
 use std::path::PathBuf;
 
-use rkdevtool_native::{
-    LegacyAction, LegacyTool, NativeError, NativeService, OperationRequest, TaskEvent, TaskState,
-};
-use serde::{Deserialize, Serialize};
+use rkdevtool_native::{NativeError, NativeService, OperationRequest, TaskEvent, TaskState};
+use serde::Serialize;
 use serde_json::Value;
 use state::{DesktopState, DeviceSnapshot};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -16,9 +14,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[derive(Serialize)]
 struct ToolInfo {
     version: String,
-    platform_dir: String,
-    tool_path: String,
-    legacy_available: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -30,43 +25,10 @@ struct ToolLogEvent {
     progress_id: Option<String>,
 }
 
-fn platform_directory() -> &'static str {
-    platform_directory_for(std::env::consts::OS, std::env::consts::ARCH)
-}
-
-fn platform_directory_for(os: &str, arch: &str) -> &'static str {
-    match (os, arch) {
-        ("macos", "aarch64" | "x86_64") => "mac",
-        ("windows", "x86_64") => "windows_x86-64",
-        ("linux", "x86_64") => "linux_x86-64",
-        ("linux", "aarch64") => "linux_arm64",
-        // Missing optional tools must never fall back to another architecture.
-        _ => "unsupported",
-    }
-}
-
-fn legacy_tool(app: &AppHandle) -> LegacyTool {
-    let relative = PathBuf::from("bin").join(platform_directory());
-    let development = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(&relative);
-    let root = if cfg!(debug_assertions) && development.is_dir() {
-        development
-    } else {
-        app.path()
-            .resource_dir()
-            .map(|root| root.join(relative))
-            .unwrap_or(development)
-    };
-    LegacyTool::new(root)
-}
-
 #[tauri::command]
-async fn get_tool_info(app: AppHandle) -> ToolInfo {
-    let tool = legacy_tool(&app).info().await;
+fn get_tool_info() -> ToolInfo {
     ToolInfo {
         version: format!("RKDevTool {} · Rust / RockUSB", env!("CARGO_PKG_VERSION")),
-        platform_dir: platform_directory().into(),
-        tool_path: tool.tool_path.to_string_lossy().into_owned(),
-        legacy_available: tool.available,
     }
 }
 
@@ -165,63 +127,6 @@ async fn extract_firmware(
         .as_str()
         .unwrap_or("Firmware extracted")
         .to_string())
-}
-
-#[derive(Default, Deserialize)]
-struct ActionParams {
-    output_path: Option<PathBuf>,
-}
-
-#[tauri::command]
-async fn run_legacy(
-    app: AppHandle,
-    state: State<'_, DesktopState>,
-    device_id: String,
-    action: String,
-    params: Option<ActionParams>,
-) -> Result<Value, NativeError> {
-    let params = params.unwrap_or_default();
-    let action = match action.as_str() {
-        "clear-serial" => LegacyAction::ClearSerial,
-        "detect-secure-mode" => LegacyAction::DetectSecureMode,
-        "export-serial-log" => LegacyAction::ExportSerialLog {
-            path: params
-                .output_path
-                .filter(|path| !path.as_os_str().is_empty())
-                .ok_or_else(|| NativeError::invalid("Output path is required"))?,
-        },
-        "switch-usb3" => LegacyAction::SwitchUsb3,
-        _ => {
-            return Err(NativeError::new(
-                "unsupported",
-                "This action is not an upgrade_tool compatibility command",
-            ))
-        }
-    };
-    let tool = legacy_tool(&app);
-    let token = begin(&app, &state, &device_id).await?;
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn(async move {
-        let output_app = app.clone();
-        let result = state
-            .service
-            .run_legacy(&device_id, &tool, action, move |text| {
-                let _ = output_app.emit(
-                    "tool-log",
-                    ToolLogEvent {
-                        text,
-                        level: "default",
-                        update: false,
-                        progress_id: None,
-                    },
-                );
-            })
-            .await;
-        finish(&app, &state, token).await;
-        result
-    })
-    .await
-    .map_err(|error| NativeError::new("desktop_worker", error.to_string()))?
 }
 
 fn quantity(value: u64) -> String {
@@ -390,7 +295,6 @@ pub fn run() {
             native_run,
             parse_firmware,
             extract_firmware,
-            run_legacy,
             adb_run,
             adb_cancel,
             adb_save_screenshot,
@@ -412,36 +316,6 @@ pub fn run() {
                 }
             }
         });
-}
-
-#[cfg(test)]
-mod platform_tests {
-    use super::*;
-
-    #[test]
-    fn bundled_tool_directories_match_supported_host_architectures() {
-        for (os, arch, expected) in [
-            ("macos", "aarch64", "mac"),
-            ("macos", "x86_64", "mac"),
-            ("windows", "x86_64", "windows_x86-64"),
-            ("linux", "x86_64", "linux_x86-64"),
-            ("linux", "aarch64", "linux_arm64"),
-        ] {
-            assert_eq!(platform_directory_for(os, arch), expected);
-        }
-    }
-
-    #[test]
-    fn unsupported_hosts_do_not_select_an_x86_tool() {
-        for (os, arch) in [
-            ("linux", "arm"),
-            ("linux", "riscv64"),
-            ("windows", "aarch64"),
-            ("freebsd", "x86_64"),
-        ] {
-            assert_eq!(platform_directory_for(os, arch), "unsupported");
-        }
-    }
 }
 
 #[cfg(test)]

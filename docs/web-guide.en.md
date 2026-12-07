@@ -33,6 +33,12 @@ A mode change can expose a new USB identity. If the app shows **Connect Loader**
 
 After authorization, click the original **Execute** or **Upgrade** action again. The app checks the selected inputs again and does not automatically resume persistent writes. To replace a running Loader, enter Maskrom first.
 
+The Advanced page also supports clearing the stored serial number, checking
+secure mode in Maskrom, saving the Loader's serial log and requesting USB3.
+These operations use Rust/WebUSB and depend on the device's capabilities. Log
+export opens a save-file picker. After a USB3 request, click **Connect device**
+if new authorization is needed; browsers cannot confirm negotiated USB speed.
+
 ![Boot file selection and the Loader download action on the Advanced page](images/web-guide/advanced.png)
 
 ## Download partition images

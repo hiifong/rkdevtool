@@ -124,6 +124,8 @@ export function attachWorkerRuntime(
       },
       sleep: (milliseconds: number) => callHost(sessionId, "sleep", [milliseconds]),
       reconnect: () => callHost(sessionId, "reconnect", []),
+      switchUsb3Reconnect: (tag: string) => callHost(sessionId, "switchUsb3Reconnect", [tag]),
+      isMaskrom: () => callHost(sessionId, "isMaskrom", []),
     };
   }
   function onHostResponse(message: HostResponse) {
@@ -146,6 +148,16 @@ export function attachWorkerRuntime(
         return session.query(parameters[0] as string);
       case "switchStorage":
         return session.switchStorage(parameters[0] as string);
+      case "clearSerial":
+        return session.clearSerial();
+      case "switchUsb3":
+        return session.switchUsb3();
+      case "exportSerialLog":
+        return session.exportSerialLog({
+          write: async (bytes) => {
+            await sendBytes(sessionId, "sinkWrite", bytes);
+          },
+        });
       case "downloadLoader":
         return session.downloadLoader(parameters[0] as Blob);
       case "prepareFirmware":

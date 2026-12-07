@@ -163,6 +163,9 @@ test("worker USB broker exposes only fixed capabilities and transfers an owned l
         assert.equal(length, 2);
         return backing.subarray(1, 3);
       },
+      async isMaskrom() {
+        return true;
+      },
       close() {
         forbidden += 1;
       },
@@ -192,6 +195,16 @@ test("worker USB broker exposes only fixed capabilities and transfers an owned l
   assert.deepEqual([...reply.value], [1, 2]);
   assert.equal(reply.value.buffer.byteLength, 2);
   assert.deepEqual([...backing], [9, 1, 2, 9]);
+  h.send({
+    kind: "host-request",
+    id: 903,
+    sessionId: created.sessionId,
+    method: "isMaskrom",
+    args: [],
+  });
+  const modeReply = await h.hostReply(903);
+  assert.equal(modeReply.ok, true);
+  assert.equal(modeReply.value, true);
   await session.free();
 });
 
@@ -214,15 +227,11 @@ test("worker exports route each sink by operation and session and acknowledge di
     1,
   );
   const requestA = await h.request("session");
-  const taskB = b.exportImage(
-    {
-      async write(bytes) {
-        writesB.push([...bytes]);
-      },
+  const taskB = b.exportSerialLog({
+    async write(bytes) {
+      writesB.push([...bytes]);
     },
-    0,
-    1,
-  );
+  });
   const requestB = await h.request("session");
   h.send({
     kind: "host-request",
@@ -271,6 +280,39 @@ test("worker exports route each sink by operation and session and acknowledge di
   });
   assert.equal((await h.hostReply(913)).ok, false);
   await Promise.all([a.free(), b.free()]);
+});
+
+test("worker USB3 reconnect forwards the exact marker and returns only authorized identity readiness", async (t) => {
+  const h = harness(t);
+  const wasm = await h.ready;
+  const tags = [];
+  const session = new wasm.WebSession(
+    {
+      async switchUsb3Reconnect(tag) {
+        tags.push(tag);
+        return false;
+      },
+    },
+    "board-a",
+    () => {},
+  );
+  const switching = session.switchUsb3();
+  const request = await h.request("session");
+  assert.deepEqual(request.args, ["switchUsb3"]);
+  h.send({
+    kind: "host-request",
+    id: 914,
+    sessionId: request.sessionId,
+    method: "switchUsb3Reconnect",
+    args: ["a1b2c3d4"],
+  });
+  const reply = await h.hostReply(914);
+  assert.equal(reply.ok, true);
+  assert.equal(reply.value, false);
+  assert.deepEqual(tags, ["a1b2c3d4"]);
+  h.respond(request, { usb3_requested: true, reconnect_required: true, reconnect_tag: "a1b2c3d4" });
+  assert.equal((await switching).reconnect_required, true);
+  await session.free();
 });
 
 test("cancel reaches the Worker while a call is pending; free keeps capabilities until its acknowledgment", async (t) => {

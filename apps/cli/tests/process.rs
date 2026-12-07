@@ -194,7 +194,14 @@ fn alias_help_preserves_canonical_commands_with_an_exe_suffix() {
 
 fn assert_canonical_alias_help(binary: &Path) {
     let executable_name = binary.file_name().unwrap().to_string_lossy();
-    for (alias, canonical) in [("uf", "upgrade"), ("ppt", "partition-list")] {
+    for (alias, canonical) in [
+        ("uf", "upgrade"),
+        ("ppt", "partition-list"),
+        ("rsm", "secure-mode"),
+        ("cs", "clear-serial"),
+        ("rcl", "export-serial-log"),
+        ("su3", "switch-usb3"),
+    ] {
         let output = run_binary(binary, &[alias, "--help"]);
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
@@ -205,6 +212,16 @@ fn assert_canonical_alias_help(binary: &Path) {
         );
         assert!(!help.contains('\u{1b}'));
     }
+}
+
+#[test]
+fn clearing_serial_requires_consent_before_usb_access() {
+    let output = run(&["cs", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let response = json(&output);
+    assert_eq!(response["command"], "clear-serial");
+    assert_eq!(response["error"]["code"], "confirmation_required");
 }
 
 #[test]

@@ -23,6 +23,16 @@ pub struct DeviceInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Usb3SwitchResult {
+    pub usb3_requested: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usb3_ready: Option<bool>,
+    pub reconnect_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconnect_tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WriteTarget {
     Partition { name: String },

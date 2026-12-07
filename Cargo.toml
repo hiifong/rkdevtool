@@ -11,7 +11,7 @@ members = [
     "apps/mcp",
 ]
 default-members = ["apps/cli"]
-exclude = ["vendor/rockchiprs", "apps/desktop/src-tauri/bin"]
+exclude = ["vendor/rockchiprs"]
 
 [workspace.package]
 version = "0.17.0-beta2"

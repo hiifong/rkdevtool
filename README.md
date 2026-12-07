@@ -1,8 +1,8 @@
 # RKDevTool
 
-Cross-platform Rockchip USB tools with a shared Rust flashing engine, desktop GUI, CLI, WebUSB/WASM application, and streaming MCP server.
+Cross-platform Rockchip USB tools with firmware processing and RockUSB operations implemented entirely in Rust, shared by the desktop GUI, CLI, WebUSB/WASM application, and streaming MCP server.
 
-瑞芯微跨平台 USB 烧录工具。Rust 核心由桌面 GUI、CLI、WebUSB/WASM 网页和流式 MCP 服务共用，持续向纯 Rust 实现演进。
+瑞芯微跨平台 USB 烧录工具。固件处理与 RockUSB 烧录、维护功能均为纯 Rust 实现，桌面 GUI、CLI、WebUSB/WASM 网页和流式 MCP 服务共用同一套 Rust 核心。
 
 **[English](#english)** · **[中文](#中文)**
 
@@ -38,7 +38,7 @@ Screenshots show the current WebUSB interface; the desktop app shares the same p
 
 ## English
 
-A modern alternative to the official Windows-only RKDevTool, with real-time logs, device polling, and native builds for macOS, Windows, and Linux. Core flashing workflows are implemented directly in Rust through RockUSB.
+A modern alternative to the official Windows-only RKDevTool, with real-time logs, device polling, and native builds for macOS, Windows, and Linux. Firmware processing and all RockUSB workflows use a pure Rust backend.
 
 The [web application](https://rkdevtool.f.style) currently supports macOS and Linux. Use a browser that supports WebUSB to flash without installing the desktop application. See [WebUSB requirements](docs/web.md) for browser and driver setup.
 
@@ -62,22 +62,22 @@ On Windows, the official Rockusb driver cannot be used by browser WebUSB. Trying
 - The browser application shares the Vue UI and Rust engine through WASM. Files stay in the browser and are read in bounded slices, including packages larger than 4 GiB.
 - MCP supports stdio and Streamable HTTP/SSE, request progress, retained operations, cancellation and idempotent execution. See the [agent guide](docs/agents.md).
 
-### Rust / RockUSB migration status
+### Pure Rust RockUSB backend
 
-Most day-to-day operations now use the Rust RockUSB backend directly: device discovery, Loader/Boot download, Download Image, firmware unpacking and partition flashing, device partition table reads, Flash/Chip/Capability reads, device testing and reset, Maskrom entry, storage switching, erase, and image export.
+All RockUSB operations use the shared Rust backend: device discovery, Loader/Boot
+download, image and firmware flashing, unpacking, partition-table and device
+queries, reset, Maskrom entry, storage switching, erase and export. Clearing the
+serial number, detecting secure mode, exporting the Loader's serial log and
+requesting USB3 are also implemented in Rust for desktop, CLI, MCP and WebUSB.
+These operations depend on the board's ROM/Loader capabilities; secure-mode
+detection requires Maskrom.
 
-Only a small compatibility surface still launches the official `upgrade_tool`:
-
-- Clear serial number (`SN`)
-- Detect secure mode (`RSM`)
-- Export serial log (`RCL`)
-- Switch USB3 (`SSD`)
-
-Only these desktop compatibility commands require the bundled binary. Normal startup and flashing use Rust directly; a missing compatibility binary does not prevent native workflows. Browser, CLI and MCP flashing do not invoke it.
-
-Linux ARM64 supports all Rust workflows. The repository currently has no ARM64
-`upgrade_tool`, so the four compatibility-only commands above are unavailable
-in ARM64 desktop packages; incompatible x86-64 tools are not bundled or used.
+The application has no dependency on the official `upgrade_tool`: it does not
+launch or bundle the executable, and building requires only the
+`vendor/rockchiprs` protocol submodule. Linux
+ARM64 uses the same implementation as other native platforms. After a USB3
+switch, WebUSB may require clicking **Connect** again to authorize the new USB
+identity; browsers cannot confirm the negotiated USB speed.
 
 ### Workspace and independent entry points
 
@@ -97,7 +97,7 @@ client/platform contracts. Formats and core compile for WASM without Tauri,
 Tokio, native USB or filesystem APIs.
 
 ```bash
-# CLI and MCP require only Rust and the protocol submodule.
+# The protocol submodule is the only submodule required for all builds.
 git submodule update --init --recursive vendor/rockchiprs
 cargo run -- --help
 cargo run -p rkdevtool-cli -- fi /path/to/update.img --json
@@ -189,23 +189,14 @@ sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=us
 
 Unplug/replug the device (or re-enter Maskrom), then launch RKDevTool as a normal user. Do **not** run the GUI with `sudo` unless necessary.
 
-**`upgrade_tool` compatibility binaries**
-
-The application still bundles Rockchip SDK `upgrade_tool` files for the small set of compatibility commands listed above. Place them under:
-
-```
-apps/desktop/src-tauri/bin/
-├── mac/                 # upgrade_tool, config.ini, revision.txt
-├── linux_x86-64/
-└── windows_x86-64/
-```
-
-Use **v2.44+** when possible. The bundled Mac tool (v2.13) has incomplete support for newer chips (e.g. RK3576); use a newer SDK binary when the remaining compatibility commands require it.
+No official `upgrade_tool` installation or SDK binary is needed. Native versions
+use the host USB transport (including the official Rockusb driver on Windows);
+the web version uses the browser's WebUSB permissions and compatible driver.
 
 **Run locally**
 
 ```bash
-git submodule update --init --recursive
+git submodule update --init --recursive vendor/rockchiprs
 npm ci
 npm run tauri dev
 ```
@@ -247,13 +238,13 @@ macOS signing & notarization secrets:
 ### Tech stack
 
 - **Frontend**: Vue 3 + TypeScript + Vite + vue-i18n
-- **Backend**: Rust (Tauri 2 commands, `rockusb` protocol implementation, limited `upgrade_tool` compatibility subprocesses)
+- **Backend**: Rust (shared RockUSB engine, native USB/driver transports, Tauri 2 IPC and WASM/WebUSB)
 
 ---
 
 ## 中文
 
-相比官方仅支持 Windows 的工具，RKDevTool 提供 macOS / Linux 原生版本、实时日志输出与现代界面。核心烧录流程已直接通过 Rust/RockUSB 实现。
+相比官方仅支持 Windows 的工具，RKDevTool 提供 macOS / Linux 原生版本、实时日志输出与现代界面。固件处理及所有 RockUSB 操作均通过纯 Rust 后端实现。
 
 WASM [网页版](https://rkdevtool.f.style)当前仅支持 macOS 和 Linux，使用支持 WebUSB 的浏览器即可烧录，无需安装桌面应用。浏览器及驱动要求见 [WebUSB 文档](docs/web.md)。
 
@@ -277,28 +268,25 @@ Windows 上的浏览器 WebUSB 无法使用官方 Rockusb 驱动。如需尝试�
 - 网页通过 WASM 复用同一 Rust 核心与 Vue 页面；固件在浏览器内分块读取，不上传固件，也不把大于 4 GiB 的包整体放进 WASM 内存。
 - MCP 支持 stdio、Streamable HTTP/SSE、实时进度、任务查询、取消及幂等恢复，配套 [Agent 使用指南](docs/agents.md) 与仓库内 Skill。
 
-### Rust / RockUSB 迁移进度
+### 纯 Rust RockUSB 后端
 
-目前绝大多数日常操作已由 Rust RockUSB 后端直接完成：设备发现、Loader / Boot 下载、下载镜像、固件解包与分区写入、设备分区表读取、Flash / 芯片 / Capability 信息读取、设备测试与重启、进入 Maskrom、切换存储、擦除和导出镜像。
+所有 RockUSB 功能均通过共享 Rust 后端实现，包括设备发现、Loader / Boot 下载、
+镜像与固件烧录、解包、分区表和设备信息读取、重启、进入 Maskrom、切换存储、
+擦除和导出。清空序列号、检测安全模式、导出 Loader 串口日志、请求切换 USB3
+同样由 Rust 实现，桌面版、CLI、MCP 和 WebUSB 共用实现。具体操作仍受设备
+ROM / Loader 能力限制；安全模式检测需要处于 Maskrom。
 
-当前仅有少量兼容功能仍会调用官方 `upgrade_tool`：
-
-- 清空序列号（`SN`）
-- 检测安全模式（`RSM`）
-- 导出串口日志（`RCL`）
-- 切换 USB3（`SSD`）
-
-只有上述桌面兼容命令需要官方二进制。正常启动与烧录直接使用 Rust；缺少兼容工具不影响原生流程。CLI、MCP 和网页版的烧录均不调用它。
-
-Linux ARM64 支持全部 Rust 实现的流程。仓库当前没有 ARM64 版 `upgrade_tool`，
-因此 ARM64 桌面包暂不提供上述四个兼容操作，也不会打包或调用不兼容的 x86-64 工具。
+应用运行、构建与打包均不依赖官方 `upgrade_tool`，也不会调用或内置该工具；
+构建只需初始化 `vendor/rockchiprs` 协议子模块。Linux ARM64 与其他原生平台使用
+同一套实现。切换 USB3 后，WebUSB 可能需要再次点击**连接设备**授权新的 USB
+身份；浏览器无法确认实际协商的 USB 速率。
 
 ### 工程结构与独立运行
 
 工程分为格式解析、可移植烧录核心、原生平台服务、独立 ADB 服务和 CLI/Tauri/WASM/MCP 适配器共八个 Rust crate。共享 Vue 页面位于 `packages/ui`，平台能力与客户端契约位于 `packages/client`。核心不依赖 Tauri、Tokio、原生 USB 或文件系统，详见[架构文档](docs/architecture.md)。
 
 ```bash
-# CLI/MCP 只需要 Rust 和协议子模块。
+# 所有版本的构建都只需初始化协议子模块。
 git submodule update --init --recursive vendor/rockchiprs
 cargo run -- --help
 cargo run -p rkdevtool-cli -- fi /path/to/update.img --json
@@ -387,23 +375,13 @@ sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=us
 
 重新插拔设备或重新进入 Maskrom 后，以普通用户启动 RKDevTool 即可。除非必要，**不要用 `sudo` 运行图形界面**。
 
-**`upgrade_tool` 兼容二进制**
-
-应用仍会为上述少量兼容命令打包瑞芯微 SDK 中的 `upgrade_tool`，请将其放入对应目录：
-
-```
-apps/desktop/src-tauri/bin/
-├── mac/                 # upgrade_tool, config.ini, revision.txt
-├── linux_x86-64/
-└── windows_x86-64/
-```
-
-建议使用 **v2.44+** 版本。Mac 自带旧版（v2.13）对部分新芯片（如 RK3576）支持不完整；需要使用剩余兼容功能时，可从 Linux/Windows SDK 包中获取较新版本替换。
+无需安装官方 `upgrade_tool` 或准备 SDK 二进制。原生版本使用系统 USB 传输层
+（Windows 支持官方 Rockusb 驱动），网页版使用浏览器 WebUSB 授权及兼容驱动。
 
 **本地运行**
 
 ```bash
-git submodule update --init --recursive
+git submodule update --init --recursive vendor/rockchiprs
 npm ci
 npm run tauri dev
 ```
@@ -441,6 +419,6 @@ macOS 签名与公证需在仓库 Secrets 中配置：
 ### 技术栈
 
 - **前端**：Vue 3 + TypeScript + Vite + vue-i18n
-- **后端**：Rust（Tauri 2 命令、`rockusb` 协议实现，以及少量 `upgrade_tool` 兼容子进程）
+- **后端**：Rust（共享 RockUSB 核心、原生 USB / 驱动适配、Tauri 2 IPC 与 WASM / WebUSB）
 
 ---

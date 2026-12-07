@@ -59,6 +59,7 @@ pub enum DeviceQuery {
     FlashId,
     FlashInfo,
     Capability,
+    SecureMode,
     Storage,
     Partitions,
     Test,
@@ -137,6 +138,16 @@ pub enum OperationRequest {
         device_id: String,
         storage: String,
     },
+    ClearSerial {
+        device_id: String,
+    },
+    ExportSerialLog {
+        device_id: String,
+        path: PathBuf,
+    },
+    SwitchUsb3 {
+        device_id: String,
+    },
 }
 
 impl OperationRequest {
@@ -150,11 +161,17 @@ impl OperationRequest {
             | Self::Erase { device_id, .. }
             | Self::Export { device_id, .. }
             | Self::Reboot { device_id, .. }
-            | Self::SwitchStorage { device_id, .. } => device_id,
+            | Self::SwitchStorage { device_id, .. }
+            | Self::ClearSerial { device_id }
+            | Self::ExportSerialLog { device_id, .. }
+            | Self::SwitchUsb3 { device_id } => device_id,
         }
     }
     pub fn is_read_only(&self) -> bool {
-        matches!(self, Self::Query { .. } | Self::Export { .. })
+        matches!(
+            self,
+            Self::Query { .. } | Self::Export { .. } | Self::ExportSerialLog { .. }
+        )
     }
     pub fn input_paths(&self) -> Vec<&std::path::Path> {
         match self {

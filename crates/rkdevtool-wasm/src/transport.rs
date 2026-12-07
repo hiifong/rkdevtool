@@ -131,6 +131,12 @@ fn validate_transfer(length: usize, sector: usize) -> Result<()> {
 
 #[async_trait::async_trait(?Send)]
 impl DeviceIo for WebUsbDevice {
+    async fn is_maskrom(&mut self) -> Result<bool> {
+        invoke(&self.bridge, "isMaskrom", &[])
+            .await?
+            .as_bool()
+            .ok_or_else(|| Error::transport("Invalid Maskrom descriptor response"))
+    }
     async fn test_unit_ready(&mut self) -> Result<()> {
         self.drive(operation::test_unit_ready()).await
     }
@@ -145,6 +151,24 @@ impl DeviceIo for WebUsbDevice {
     }
     async fn capability(&mut self) -> Result<Capability> {
         self.drive(operation::capability()).await
+    }
+    async fn read_secure_mode(&mut self) -> Result<bool> {
+        self.drive(operation::secure_mode()).await
+    }
+    async fn read_com_log(&mut self, data: &mut [u8]) -> Result<()> {
+        let data = data
+            .try_into()
+            .map_err(|_| Error::invalid("Serial log buffer must be exactly 65536 bytes"))?;
+        self.drive(operation::read_com_log(data)).await
+    }
+    async fn switch_usb3(&mut self, tag: [u8; 8]) -> Result<bool> {
+        self.drive(operation::switch_usb3(tag)).await?;
+        let tag =
+            std::str::from_utf8(&tag).map_err(|_| Error::invalid("USB3 marker is not ASCII"))?;
+        invoke(&self.bridge, "switchUsb3Reconnect", &[tag.into()])
+            .await?
+            .as_bool()
+            .ok_or_else(|| Error::transport("Invalid USB3 reconnect response"))
     }
     async fn storage(&mut self) -> Result<StorageIndex> {
         self.drive(operation::storage()).await

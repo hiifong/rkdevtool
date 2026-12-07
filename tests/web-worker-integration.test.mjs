@@ -54,6 +54,8 @@ class MemoryBoard {
   content = new Map();
   pending;
   phase = "command";
+  maintenance = false;
+  usb3Tag;
   async writeBulk(bytes) {
     if (this.phase === "write") {
       assert.equal(bytes.length, this.pending.length);
@@ -71,7 +73,14 @@ class MemoryBoard {
       address: view.getUint32(17),
     };
     this.commands.push(this.pending.command);
-    this.phase = this.pending.length ? (bytes[12] === 0x80 ? "read" : "write") : "status";
+    this.phase =
+      this.pending.command === 0x28
+        ? "read"
+        : this.pending.length
+          ? bytes[12] === 0x80
+            ? "read"
+            : "write"
+          : "status";
   }
   async readBulk(length) {
     const result = new Uint8Array(length);
@@ -79,11 +88,12 @@ class MemoryBoard {
       assert.equal(length, 13);
       result.set(new TextEncoder().encode("USBS"));
       result.set(this.pending.tag, 4);
+      if (this.pending.command === 0x24) result[12] = 1;
       this.phase = "command";
       return result;
     }
     assert.equal(this.phase, "read");
-    assert.equal(length, this.pending.length);
+    assert.equal(length, this.pending.command === 0x28 ? 65536 : this.pending.length);
     const view = new DataView(result.buffer);
     switch (this.pending.command) {
       case 0x1a:
@@ -97,7 +107,13 @@ class MemoryBoard {
         result.set(new TextEncoder().encode("EMMC\0"));
         break;
       case 0xaa:
-        result[0] = 1;
+        result[0] = this.maintenance ? 0xa1 : 1;
+        result[1] = this.maintenance ? 0x10 : 0;
+        break;
+      case 0x28:
+        result.set(new TextEncoder().encode("DEBU"));
+        view.setUint32(4, 12, true);
+        result.set([0xff, 0, 0x41, 0x0a], 8);
         break;
       case 0x14:
         result.set(this.content.get(this.pending.address) ?? new Uint8Array(length));
@@ -115,7 +131,66 @@ class MemoryBoard {
     throw new Error("This test must not reconnect a real board");
   }
   async sleep() {}
+  async isMaskrom() {
+    return true;
+  }
+  async switchUsb3Reconnect(tag) {
+    this.usb3Tag = tag;
+    return false;
+  }
 }
+
+test(
+  "actual Worker WASM executes maintenance commands and awaits the log file sink",
+  { skip: !generated, timeout: 20_000 },
+  async (t) => {
+    const worker = startWorker(t);
+    const wasm = await worker.ready;
+    const board = new MemoryBoard();
+    board.maintenance = true;
+    const session = new wasm.WebSession(board, "board-a", () => {});
+    try {
+      assert.deepEqual(await session.query("secure_mode"), { secure_mode: true });
+      assert.deepEqual(await session.clearSerial(), { serial_cleared: true });
+      assert.equal(board.writes[0].address, 0xfff00001);
+      const chunks = [];
+      let allowWrite;
+      let notifyWrite;
+      const writing = new Promise((resolve) => {
+        notifyWrite = resolve;
+      });
+      const gate = new Promise((resolve) => {
+        allowWrite = resolve;
+      });
+      let finished = false;
+      const exported = session
+        .exportSerialLog({
+          async write(bytes) {
+            chunks.push(bytes.slice());
+            notifyWrite();
+            await gate;
+          },
+        })
+        .then((result) => {
+          finished = true;
+          return result;
+        });
+      await writing;
+      assert.equal(finished, false, "worker must await the host file write");
+      allowWrite();
+      assert.deepEqual(await exported, { bytes_exported: 4 });
+      assert.deepEqual(chunks, [Uint8Array.of(0xff, 0, 0x41, 0x0a)]);
+      const result = await session.switchUsb3();
+      assert.equal(result.reconnect_required, true);
+      assert.equal(result.reconnect_tag, board.usb3Tag);
+      assert.equal("usb3_ready" in result, false);
+      assert.ok(board.commands.includes(0xbb));
+      assert.equal(board.commands.includes(0xff), false);
+    } finally {
+      await session.free();
+    }
+  },
+);
 
 test(
   "actual WASM in a dedicated thread inspects a cloned RKAF File",

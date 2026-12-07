@@ -105,6 +105,58 @@ test("WebUSB bridge claims endpoints, preserves control setup, and releases its 
   assert.equal(u.handlers.size, 0);
 });
 
+test("USB3 reconnect requires the exact marker, VID, PID and mode without a picker or old-object fallback", async () => {
+  const original = device("original");
+  const exact = device("a1b2c3d4");
+  const wrongPid = device("a1b2c3d4");
+  wrongPid.value.productId = 0x330c;
+  const wrongMode = device("a1b2c3d4");
+  wrongMode.value.usbVersionSubminor = 1;
+  const u = usb([original.value, wrongPid.value, wrongMode.value]);
+  const bridge = new BrowserUsbBridge(u.manager, original.value, {
+    authorizationTimeout: 15,
+    pollInterval: 1,
+  });
+  await bridge.open();
+  assert.equal(await bridge.switchUsb3Reconnect("a1b2c3d4"), false);
+  assert.equal(bridge.isConnected(), false);
+  assert.equal(wrongPid.calls.includes("open"), false);
+  assert.equal(wrongMode.calls.includes("open"), false);
+  assert.equal(original.calls.filter((call) => call === "open").length, 1);
+  u.change([original.value, wrongPid.value, wrongMode.value, exact.value]);
+  assert.equal(await bridge.switchUsb3Reconnect("a1b2c3d4"), true);
+  assert.equal(bridge.device, exact.value);
+  assert.equal(bridge.isConnected(), true);
+  assert.equal(exact.calls.includes("open"), true);
+  await bridge.close();
+});
+
+test("USB3 reconnect rejects invalid markers and ambiguous authorized identities", async () => {
+  const original = device();
+  const u = usb([original.value]);
+  const bridge = new BrowserUsbBridge(u.manager, original.value);
+  await bridge.open();
+  await assert.rejects(bridge.switchUsb3Reconnect("not-a-marker"), /Invalid USB3 reconnect marker/);
+  assert.equal(original.value.opened, true);
+  const a = device("a1b2c3d4");
+  const b = device("a1b2c3d4");
+  u.change([a.value, b.value]);
+  await assert.rejects(bridge.switchUsb3Reconnect("a1b2c3d4"), { code: "reconnect_required" });
+  assert.equal(a.calls.includes("open"), false);
+  assert.equal(b.calls.includes("open"), false);
+  await bridge.close();
+});
+
+test("mode queries use the current USB descriptor without opening or probing the Loader", async () => {
+  const d = device();
+  const bridge = new BrowserUsbBridge(usb([d.value]).manager, d.value);
+  assert.equal(await bridge.isMaskrom(), true);
+  d.value.usbVersionSubminor = 1;
+  assert.equal(await bridge.isMaskrom(), false);
+  assert.deepEqual(d.calls, []);
+  await bridge.close();
+});
+
 test("a composite device uses its vendor RockUSB interface instead of mass storage", async () => {
   const d = device();
   const vendor = d.value.configuration.interfaces[0];

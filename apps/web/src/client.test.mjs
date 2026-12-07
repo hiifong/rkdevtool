@@ -65,6 +65,10 @@ function fixture() {
     loaderEvents: [],
     afterLoader: null,
     afterQuery: null,
+    serialLogError: null,
+    usb3ReconnectRequired: false,
+    afterUsb3: null,
+    afterSerialLog: null,
     afterPrepare: null,
     afterExecute: null,
     openReady: null,
@@ -85,12 +89,31 @@ function fixture() {
       if (kind === "flash_info" && controls.probeError) throw controls.probeError;
       if (kind === "storage") return { index: 1, name: "Emmc", label: "EMMC" };
       if (kind === "chip_info") return { chip: [0x35, 0x66] };
+      if (kind === "secure_mode") return { secure_mode: true };
       if (kind === "partitions")
         return { partitions: [{ name: "boot", start_sector: 0x8000, sector_count: 16 }] };
       return { sectors: controls.flashSectors };
     }
     async switchStorage(storage) {
       calls.push(["storage", storage]);
+    }
+    async clearSerial() {
+      calls.push(["clearSerial"]);
+      return { serial_cleared: true };
+    }
+    async switchUsb3() {
+      calls.push(["switchUsb3"]);
+      await controls.afterUsb3?.(this.bridge);
+      if (controls.usb3ReconnectRequired)
+        return { usb3_requested: true, reconnect_required: true, reconnect_tag: "a1b2c3d4" };
+      return { usb3_requested: true };
+    }
+    async exportSerialLog(sink) {
+      calls.push(["exportSerialLog"]);
+      await sink.write(new Uint8Array([65, 10]));
+      if (controls.serialLogError) throw controls.serialLogError;
+      await controls.afterSerialLog?.();
+      return { bytes_exported: 2 };
     }
     async downloadLoader(blob) {
       calls.push(["loader", blob.size]);
@@ -1844,4 +1867,152 @@ test("export writes chunks and closes only after the actual read succeeds", asyn
   });
   await f.client.runAction("export-image", { output_path: id, sector_count: "1" });
   assert.deepEqual(output, [[1, 2, 3], "closed"]);
+});
+
+test("native advanced commands use WebUSB sessions without a desktop compatibility tool", async () => {
+  const f = fixture();
+  await f.connect();
+  assert.deepEqual(JSON.parse(await f.client.runAction("detect-secure-mode")), {
+    secure_mode: true,
+  });
+  assert.deepEqual(JSON.parse(await f.client.runAction("clear-serial")), { serial_cleared: true });
+  assert.deepEqual(JSON.parse(await f.client.runAction("switch-usb3")), { usb3_requested: true });
+  assert.equal(f.calls.filter((call) => call[0] === "clearSerial").length, 1);
+  assert.equal(f.calls.filter((call) => call[0] === "switchUsb3").length, 1);
+  assert.equal(
+    f.calls.some((call) => ["reset", "storage", "loader"].includes(call[0])),
+    false,
+  );
+  assert.equal(await f.client.isToolBusy(), false);
+});
+
+test("USB3 authorization pauses clear the target and never infer negotiated speed or choose another board", async () => {
+  const f = fixture();
+  const logs = [];
+  await f.client.onLog((event) => logs.push(event.text));
+  await f.connect();
+  f.controls.usb3ReconnectRequired = true;
+  const result = JSON.parse(await f.client.runAction("switch-usb3"));
+  assert.equal(result.reconnect_required, true);
+  assert.equal("usb3_ready" in result, false);
+  assert.equal((await f.client.listDevices()).selected_device_id, null);
+  assert.ok(logs.some((text) => text.includes("Click Connect") && text.includes("cannot verify")));
+  await assert.rejects(f.client.runAction("clear-serial"), /Click Connect/);
+  assert.equal(
+    f.calls.some((call) => call[0] === "clearSerial"),
+    false,
+  );
+});
+
+test("USB3 and Loader transitions retire the replaced USB object while preserving the exact selected ID", async () => {
+  for (const transition of ["usb3", "loader"]) {
+    for (const oldFirst of [false, true]) {
+      const f = fixture();
+      if (transition === "loader") f.original.usbVersionSubminor = 0;
+      await f.connect();
+      const selected = (await f.client.listDevices()).selected_device_id;
+      const replacement = f.bulk({
+        ...f.original,
+        serialNumber: "A1B2C3D4",
+        usbVersionSubminor: 1,
+      });
+      const replace = (bridge) => {
+        bridge.device = replacement;
+        f.change(oldFirst ? [f.original, replacement] : [replacement, f.original]);
+      };
+      if (transition === "usb3") {
+        f.controls.afterUsb3 = replace;
+        await f.client.runAction("switch-usb3");
+      } else {
+        f.controls.afterLoader = replace;
+        await f.client.downloadBoot(f.file("MiniLoaderAll.bin"));
+      }
+      const snapshot = await f.client.listDevices();
+      assert.equal(snapshot.selected_device_id, selected);
+      assert.deepEqual(
+        snapshot.devices.map((device) => device.location_id),
+        [selected],
+      );
+      await f.client.readChipInfo();
+      assert.equal(f.bridges.at(-1).device, replacement);
+      // A delayed connect event for the old enumeration cannot resurrect it.
+      await f.emit("connect", f.original);
+      assert.equal((await f.client.listDevices()).devices.length, 1);
+    }
+  }
+});
+
+test("a retired USB object requires an explicit picker selection before it can be used again", async () => {
+  const f = fixture();
+  await f.connect();
+  const selected = (await f.client.listDevices()).selected_device_id;
+  const replacement = f.bulk({ ...f.original, serialNumber: "A1B2C3D4" });
+  f.controls.afterUsb3 = (bridge) => {
+    bridge.device = replacement;
+    f.change([replacement, f.original]);
+  };
+  await f.client.runAction("switch-usb3");
+  f.change([f.original]);
+  assert.deepEqual((await f.client.listDevices()).devices, []);
+  await assert.rejects(f.client.readChipInfo(), { code: "device_disconnected" });
+  await f.connect();
+  const snapshot = await f.client.listDevices();
+  assert.equal(snapshot.devices.length, 1);
+  assert.notEqual(snapshot.selected_device_id, selected);
+  await f.client.readChipInfo();
+  assert.equal(f.bridges.at(-1).device, f.original);
+});
+
+test("serial logs stream into a chosen file and abort on USB, sink or cancellation failures", async () => {
+  for (const outcome of ["success", "usb", "sink", "cancel"]) {
+    const f = fixture();
+    await f.connect();
+    const output = [];
+    const id = f.resources.addOutput({
+      name: "serial.log",
+      async createWritable() {
+        return {
+          async write(bytes) {
+            output.push([...bytes]);
+            if (outcome === "sink") throw Object.assign(new Error("Disk full"), { code: "quota" });
+          },
+          async close() {
+            output.push("closed");
+          },
+          async abort() {
+            output.push("aborted");
+          },
+        };
+      },
+    });
+    if (outcome === "usb")
+      f.controls.serialLogError = Object.assign(new Error("USB failure"), { code: "usb" });
+    if (outcome === "cancel") f.controls.afterSerialLog = () => f.client.cancel();
+    const exporting = f.client.runAction("export-serial-log", { output_path: id });
+    if (outcome === "success") {
+      assert.deepEqual(JSON.parse(await exporting), { bytes_exported: 2 });
+      assert.deepEqual(output, [[65, 10], "closed"]);
+    } else {
+      await assert.rejects(exporting, {
+        code: { usb: "usb", sink: "quota", cancel: "cancelled" }[outcome],
+      });
+      assert.deepEqual(output, [[65, 10], "aborted"]);
+    }
+    assert.equal(await f.client.isToolBusy(), false);
+  }
+});
+
+test("serial log export requires a live browser file capability", async () => {
+  const f = fixture();
+  await f.connect();
+  await assert.rejects(f.client.runAction("export-serial-log"), /Choose an export file/);
+  await assert.rejects(
+    f.client.runAction("export-serial-log", { output_path: "saved-local-path.log" }),
+    { code: "file_selection_required" },
+  );
+  assert.equal(
+    f.calls.some((call) => call[0] === "exportSerialLog"),
+    false,
+  );
+  assert.equal(await f.client.isToolBusy(), false);
 });

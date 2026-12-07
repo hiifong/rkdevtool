@@ -20,6 +20,13 @@ class DeviceBridge {
   storage = 1;
   sectors = 65536;
   commands = [];
+  wireCommands = [];
+  capabilities = Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0);
+  maskrom = true;
+  secureMode = false;
+  serialLog = new Uint8Array(65536);
+  usb3Connected = false;
+  usb3Tag = null;
   writes = [];
   content = new Map();
   pending = null;
@@ -35,6 +42,7 @@ class DeviceBridge {
       return;
     }
     assert.equal(new TextDecoder().decode(bytes.slice(0, 4)), "USBC");
+    this.wireCommands.push(bytes.slice());
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     this.pending = {
       tag: bytes.slice(4, 8),
@@ -45,7 +53,14 @@ class DeviceBridge {
     };
     this.commands.push(this.pending.command);
     if (this.pending.command === 0x2a) this.storage = this.pending.address;
-    this.phase = this.pending.length ? (bytes[12] === 0x80 ? "read" : "write") : "status";
+    this.phase =
+      this.pending.command === 0x28
+        ? "read"
+        : this.pending.length
+          ? bytes[12] === 0x80
+            ? "read"
+            : "write"
+          : "status";
   }
   async readBulk(length) {
     if (this.waitRead) await this.waitRead;
@@ -58,11 +73,12 @@ class DeviceBridge {
       assert.equal(length, 13);
       result.set(new TextEncoder().encode("USBS"));
       result.set(this.pending.tag, 4);
+      if (this.pending.command === 0x24 && this.secureMode) result[12] = 1;
       this.phase = "command";
       return result;
     }
     assert.equal(this.phase, "read");
-    assert.equal(length, this.pending.length);
+    assert.equal(length, this.pending.command === 0x28 ? 65536 : this.pending.length);
     const view = new DataView(result.buffer);
     switch (this.pending.command) {
       case 0x1a:
@@ -76,7 +92,10 @@ class DeviceBridge {
         result.set(new TextEncoder().encode("EMMC\0"));
         break;
       case 0xaa:
-        result[0] = 1;
+        result.set(this.capabilities);
+        break;
+      case 0x28:
+        result.set(this.serialLog);
         break;
       case 0x1b:
         result.set([0x36, 0x36, 0x35, 0x33]);
@@ -95,7 +114,86 @@ class DeviceBridge {
   }
   async reconnect() {}
   async sleep() {}
+  async isMaskrom() {
+    return this.maskrom;
+  }
+  async switchUsb3Reconnect(tag) {
+    this.usb3Tag = tag;
+    return this.usb3Connected;
+  }
 }
+
+test("WASM secure-mode decodes the status-only query and checks Maskrom before USB", async () => {
+  const bridge = new DeviceBridge();
+  bridge.capabilities[0] |= 0x80;
+  const session = new WebSession(bridge, "board-a", () => {});
+  assert.deepEqual(await session.query("secure_mode"), { secure_mode: false });
+  bridge.secureMode = true;
+  assert.deepEqual(await session.query("secure_mode"), { secure_mode: true });
+  const query = bridge.wireCommands.find((command) => command[15] === 0x24);
+  assert.deepEqual([...query.slice(8, 12)], [0, 0, 0, 0]);
+  assert.deepEqual([...query.slice(15, 25)], [0x24, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const count = bridge.commands.length;
+  bridge.maskrom = false;
+  await assert.rejects(session.query("secure_mode"), (error) => error.code === "unsupported");
+  assert.equal(bridge.commands.length, count);
+});
+
+test("WASM clears the serial with the official vendor item and exports raw log bytes", async () => {
+  const bridge = new DeviceBridge();
+  bridge.capabilities[0] |= 0x20;
+  const session = new WebSession(bridge, "board-a", () => {});
+  assert.deepEqual(await session.clearSerial(), { serial_cleared: true });
+  assert.equal(bridge.writes.length, 1);
+  assert.equal(bridge.writes[0].address, 0xfff00001);
+  const expected = new Uint8Array(512);
+  expected[0] = 1;
+  assert.deepEqual(bridge.writes[0].bytes, expected);
+  const raw = Uint8Array.of(0xff, 0, 0x41, 0x0a);
+  bridge.serialLog.set(new TextEncoder().encode("DEBU"));
+  new DataView(bridge.serialLog.buffer).setUint32(4, raw.length + 8, true);
+  bridge.serialLog.set(raw, 8);
+  const chunks = [];
+  const result = await session.exportSerialLog({
+    async write(bytes) {
+      chunks.push(bytes.slice());
+    },
+  });
+  assert.deepEqual(result, { bytes_exported: raw.length });
+  assert.deepEqual(chunks, [raw]);
+  const command = bridge.wireCommands.find((command) => command[15] === 0x28);
+  assert.deepEqual([...command.slice(8, 12)], [0, 0, 0, 0]);
+  assert.deepEqual([...command.slice(15, 25)], [0x28, 0, 0, 0, 0, 0, 0, 0, 0x80, 0]);
+  new DataView(bridge.serialLog.buffer).setUint32(4, 65537, true);
+  await assert.rejects(
+    session.exportSerialLog({
+      async write() {
+        assert.fail("invalid log must not reach sink");
+      },
+    }),
+    (error) => error.code === "invalid_input",
+  );
+});
+
+test("WASM USB3 uses its dedicated command and never invents negotiated speed", async () => {
+  const bridge = new DeviceBridge();
+  bridge.capabilities[1] |= 0x10;
+  const session = new WebSession(bridge, "board-a", () => {});
+  let result = await session.switchUsb3();
+  assert.equal(result.usb3_requested, true);
+  assert.equal(result.reconnect_required, true);
+  assert.equal("usb3_ready" in result, false);
+  assert.match(bridge.usb3Tag, /^[0-9A-F]{8}$/);
+  assert.equal(result.reconnect_tag, bridge.usb3Tag);
+  const command = bridge.wireCommands.find((command) => command[15] === 0xbb);
+  assert.equal(new TextDecoder().decode(command.slice(16, 24)), bridge.usb3Tag);
+  assert.equal(bridge.commands.includes(0x2a), false);
+  assert.equal(bridge.commands.includes(0xff), false);
+  bridge.usb3Connected = true;
+  result = await session.switchUsb3();
+  assert.equal(result.reconnect_required, false);
+  assert.equal("usb3_ready" in result, false);
+});
 
 function ramLoader() {
   const bytes = new Uint8Array(224);

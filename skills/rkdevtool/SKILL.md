@@ -104,6 +104,23 @@ unless `no_reboot` was selected. Do not add an extra reset after a successful
 upgrade, and do not add an automatic reset after standalone RAM Loader download
 or a failed write.
 
+## Device maintenance
+
+`detect_secure_mode` reads secure boot status on supported Maskrom devices; it
+does not program eFuses. `clear_serial` clears the stored vendor serial number
+and requires authorization for that change. It does not erase partitions.
+`export_serial_log` writes raw serial console bytes to a new file on the server
+host. Its host-file write requires the MCP write policy and `confirmed: true`,
+even though it does not alter device data. Both it and `clear_serial` accept
+`background` and use the existing progress/task workflow.
+
+`switch_usb3` also requires device mutation authorization. Native execution
+follows the selected board's generated USB marker and confirms SuperSpeed.
+The public device ID can change across USB2/USB3 hub topology; run
+`list_devices` again after success and retain the same board. Do not switch to
+another connected device after a reconnect timeout. Unsupported capabilities
+are errors, not permission to substitute another operation or external tool.
+
 ## CLI fallback
 
 Use the CLI when it is available on the device host and MCP is unavailable or
@@ -125,3 +142,5 @@ Inspect its exit code and result, and establish the board's state before retryin
 
 Use `rkdevtool-cli --help` or each command's `--help` for supported options and
 short aliases. Never launch the GUI as a requirement for a headless workflow.
+Maintenance aliases are `rsm` (secure mode), `cs --yes` (clear serial),
+`rcl PATH` (export serial log), and `su3` (switch USB3).

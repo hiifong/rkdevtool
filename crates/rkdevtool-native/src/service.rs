@@ -85,6 +85,26 @@ struct BatchImage {
 }
 type Session = DeviceSession<Connection>;
 
+// Core validates the complete, bounded log snapshot before its first write.
+// Defer create_new until then so unsupported/malformed replies leave no file.
+struct SerialLogFileSink<'a> {
+    path: &'a Path,
+}
+
+#[async_trait::async_trait]
+impl rkdevtool_core::ByteSink for SerialLogFileSink<'_> {
+    async fn write(&mut self, bytes: &[u8]) -> rkdevtool_core::Result<()> {
+        let mut file = FileSink::create(self.path)
+            .await
+            .map_err(|error| rkdevtool_core::Error::io(error.to_string()))?;
+        rkdevtool_core::ByteSink::write(&mut file, bytes).await?;
+        file.flush()
+            .await
+            .map_err(|error| rkdevtool_core::Error::io(error.to_string()))?;
+        Ok(())
+    }
+}
+
 impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state
@@ -214,48 +234,6 @@ impl NativeService {
     pub fn cache_dir(&self) -> &Path {
         &self.inner.cache_dir
     }
-    /// Run an isolated compatibility command without opening a native USB handle.
-    /// The worker retains both locks until the child exits, including on caller cancellation.
-    pub async fn run_legacy(
-        &self,
-        device_id: &str,
-        tool: &LegacyTool,
-        action: LegacyAction,
-        log: impl Fn(String) + Send + Sync + 'static,
-    ) -> Result<Value> {
-        if device_id.trim().is_empty() {
-            return Err(NativeError::invalid("A device ID is required"));
-        }
-        tool.validate(&action).await?;
-        let reservation = self.reserve(device_id)?;
-        let tool = tool.clone();
-        let service = self.clone();
-        let device_id = device_id.to_string();
-        let (cancel, cancelled) = tokio::sync::oneshot::channel();
-        let mut cancellation = crate::legacy::CancelOnDrop(Some(cancel));
-        let worker = tokio::spawn(async move {
-            let _reservation = reservation;
-            let _lock = crate::locks::DeviceLock::acquire(
-                &std::env::temp_dir().join("rkdevtool-device-locks"),
-                &device_id,
-            )?;
-            let devices = service.list_devices().await?;
-            let selector = crate::legacy::select_target(
-                &device_id,
-                &devices,
-                crate::legacy::SelectorPlatform::current(),
-            )?;
-            crate::legacy::run(tool, action, selector, Arc::new(log), cancelled).await
-        });
-        let result = worker.await.map_err(|error| {
-            NativeError::new(
-                "legacy_tool_failed",
-                format!("Compatibility command worker failed: {error}"),
-            )
-        })?;
-        cancellation.0.take();
-        result
-    }
     pub fn has_active_tasks(&self) -> bool {
         self.inner
             .state()
@@ -375,14 +353,27 @@ impl NativeService {
         let mut session = self
             .session(request.device_id(), None, CancellationToken::default())
             .await?;
-        let probed = geometry(&mut session).await;
+        let probes_flash = matches!(
+            request,
+            OperationRequest::Upgrade { .. }
+                | OperationRequest::WriteImage { .. }
+                | OperationRequest::DownloadImages { .. }
+                | OperationRequest::Erase { .. }
+                | OperationRequest::Export { .. }
+        );
+        let probed = if probes_flash {
+            geometry(&mut session).await.map(Some)
+        } else {
+            Ok(None)
+        };
         // Some USB descriptors retain the Maskrom mode bit after RAM Loader
         // starts. Probe the protocol instead of rejecting a working interface.
         let loader_refresh = if let OperationRequest::Upgrade { path, .. } = &request {
-            if probed
-                .as_ref()
-                .is_ok_and(|geometry| rkdevtool_core::session::is_raw_nand(geometry.storage))
-            {
+            if probed.as_ref().is_ok_and(|geometry| {
+                geometry
+                    .as_ref()
+                    .is_some_and(|geometry| rkdevtool_core::session::is_raw_nand(geometry.storage))
+            }) {
                 match packaged_ram_loader(&mut FileSource::open(path).await?).await? {
                     Some(bytes) => !self.has_ram_loader(
                         request.device_id(),
@@ -397,18 +388,20 @@ impl NativeService {
         } else {
             false
         };
-        let needs_loader =
-            loader_refresh || (descriptor.mode.eq_ignore_ascii_case("maskrom") && probed.is_err());
+        let needs_loader = loader_refresh
+            || (probes_flash && descriptor.mode.eq_ignore_ascii_case("maskrom") && probed.is_err());
         let mut flash = None;
         let mut batch = None;
         let mut target_geometry = None;
         let mut erase = None;
-        let summary = if loader_refresh {
+        let summary = if !probes_flash {
+            json!({"ready":true,"request":request})
+        } else if loader_refresh {
             json!({"ready":false,"reason":"loader_refresh_required","request":request})
         } else if needs_loader {
             json!({"ready":false,"reason":"needs_loader","request":request})
         } else {
-            let probed = probed?;
+            let probed = probed?.expect("flash requests probe geometry");
             let current = probed.storage;
             if requested_storages(&request)?
                 .iter()
@@ -723,6 +716,10 @@ impl NativeService {
         plan: Option<Plan>,
     ) -> Result<Value> {
         check_cancelled(&cancellation)?;
+        // Prepared requests can outlive filesystem changes. Revalidate before
+        // acquiring USB; create_new still guards changes during the transfer.
+        validate_request(&request).await?;
+        check_cancelled(&cancellation)?;
         if let Some(plan) = &plan {
             if fingerprints(&request, Some(&cancellation)).await? != plan.inputs {
                 return Err(NativeError::new(
@@ -961,6 +958,33 @@ impl NativeService {
             OperationRequest::SwitchStorage { storage, .. } => {
                 session.switch_storage(parse_storage(storage)?).await?;
                 Ok(json!({"storage":storage}))
+            }
+            OperationRequest::ClearSerial { .. } => {
+                session.clear_serial().await?;
+                Ok(json!({"serial_cleared":true}))
+            }
+            OperationRequest::ExportSerialLog { path, .. } => {
+                let mut sink = SerialLogFileSink { path };
+                let bytes = session.export_serial_log(&mut sink).await?;
+                Ok(json!({"path":path,"bytes_exported":bytes}))
+            }
+            OperationRequest::SwitchUsb3 { .. } => {
+                self.inner.state().ram_loaders.remove(request.device_id());
+                let seed = format!(
+                    "{}:{:?}",
+                    self.inner.id("usb3"),
+                    std::time::SystemTime::now()
+                );
+                let digest = Sha256::digest(seed.as_bytes());
+                let tag = format!(
+                    "{:08X}",
+                    u32::from_be_bytes(digest[..4].try_into().unwrap())
+                );
+                Ok(json!(
+                    session
+                        .switch_usb3(tag.as_bytes().try_into().unwrap())
+                        .await?
+                ))
             }
         }
     }
@@ -1275,9 +1299,12 @@ async fn validate_request(request: &OperationRequest) -> Result<()> {
                 ));
             }
         }
-        OperationRequest::Export { path, count, .. } => {
-            if *count == Some(0) {
-                return Err(NativeError::invalid("Export range is empty"));
+        OperationRequest::Export { count: Some(0), .. } => {
+            return Err(NativeError::invalid("Export range is empty"));
+        }
+        OperationRequest::Export { path, .. } | OperationRequest::ExportSerialLog { path, .. } => {
+            if path.as_os_str().is_empty() {
+                return Err(NativeError::invalid("An export destination is required"));
             }
             if tokio::fs::symlink_metadata(path).await.is_ok() {
                 return Err(NativeError::invalid("Export destination already exists"));
@@ -1547,6 +1574,7 @@ async fn query_device(session: &mut Session, query: &DeviceQuery) -> Result<Valu
             json!({"sectors":flash.sectors(),"block_size_sectors":flash.block_size_sectors(),"size_bytes":flash.size(),"raw":flash.inner()})
         }
         DeviceQuery::Capability => json!({"capability":device.capability().await?.inner()}),
+        DeviceQuery::SecureMode => json!({"secure_mode":session.secure_mode().await?}),
         DeviceQuery::Storage => {
             let storage = device.storage().await?;
             json!({"index":u8::from(storage),"name":storage.to_string(),"label":rkdevtool_core::session::storage_name(storage)})

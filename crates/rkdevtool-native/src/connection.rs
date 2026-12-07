@@ -29,6 +29,12 @@ pub(crate) struct Connection(pub Box<dyn DeviceIo + Send>);
 
 #[async_trait::async_trait]
 impl DeviceIo for Connection {
+    async fn is_maskrom(&mut self) -> rkdevtool_core::Result<bool> {
+        self.0.is_maskrom().await
+    }
+    fn usb3_ready(&self) -> Option<bool> {
+        self.0.usb3_ready()
+    }
     fn connection_instance(&self) -> Option<String> {
         self.0.connection_instance()
     }
@@ -46,6 +52,15 @@ impl DeviceIo for Connection {
     }
     async fn capability(&mut self) -> rkdevtool_core::Result<Capability> {
         self.0.capability().await
+    }
+    async fn read_secure_mode(&mut self) -> rkdevtool_core::Result<bool> {
+        self.0.read_secure_mode().await
+    }
+    async fn read_com_log(&mut self, data: &mut [u8]) -> rkdevtool_core::Result<()> {
+        self.0.read_com_log(data).await
+    }
+    async fn switch_usb3(&mut self, tag: [u8; 8]) -> rkdevtool_core::Result<bool> {
+        self.0.switch_usb3(tag).await
     }
     async fn storage(&mut self) -> rkdevtool_core::Result<StorageIndex> {
         self.0.storage().await

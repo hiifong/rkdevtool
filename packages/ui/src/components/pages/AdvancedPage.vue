@@ -10,7 +10,7 @@ import { pickFile } from "../../composables/useFilePicker";
 import {
   buildExportImageFileName,
   buildExtractOutputDir,
-  buildSerialLogPath,
+  buildSerialLogFileName,
 } from "../../composables/useExtractPath";
 import { ADVANCED_ACTIONS } from "../../constants/advancedActions";
 import { useI18n } from "../../i18n";
@@ -23,16 +23,9 @@ const { t } = useI18n();
 const { open, save } = getPlatform();
 const { message } = useAppDialog();
 const capabilities = getClient().capabilities;
-const legacyActions = new Set([
-  "clear-serial",
-  "detect-secure-mode",
-  "export-serial-log",
-  "switch-usb3",
-]);
-
 function supportedAction(command: string) {
-  if (legacyActions.has(command)) return capabilities.legacyTools;
-  if (command === "export-image") return capabilities.exportImage;
+  if (command === "export-image" || command === "export-serial-log")
+    return capabilities.exportImage;
   return true;
 }
 
@@ -75,15 +68,12 @@ function actionParams(command: string) {
 }
 
 async function exportSerialLog(labelKey: string) {
-  const parentDir = await open({
-    directory: true,
-    multiple: false,
-    title: t("advanced.pickSerialLogDir"),
+  const outputPath = await save({
+    title: t("advanced.pickSerialLog"),
+    defaultPath: buildSerialLogFileName(),
+    filters: [{ name: "Log", extensions: ["log"] }],
   });
-
-  if (!parentDir || Array.isArray(parentDir)) return;
-
-  const outputPath = await buildSerialLogPath(parentDir);
+  if (!outputPath) return;
 
   try {
     await run(

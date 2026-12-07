@@ -20,6 +20,7 @@ struct FakeBackend {
     ready: AtomicBool,
     starts: AtomicUsize,
     writes: Arc<AtomicUsize>,
+    requests: Mutex<Vec<Value>>,
 }
 impl FakeBackend {
     fn new() -> Arc<Self> {
@@ -34,6 +35,7 @@ impl FakeBackend {
             ready: AtomicBool::new(true),
             starts: AtomicUsize::new(0),
             writes: Arc::default(),
+            requests: Mutex::default(),
         })
     }
     async fn launch(
@@ -46,6 +48,10 @@ impl FakeBackend {
         if cancellation.is_cancelled() {
             return Err(NativeError::new("cancelled", "Cancelled before launch"));
         }
+        self.requests
+            .lock()
+            .unwrap()
+            .push(serde_json::to_value(&request).unwrap());
         let id = format!("fake-{}", self.starts.fetch_add(1, Ordering::SeqCst));
         let snapshot = TaskSnapshot {
             task_id: id.clone(),
@@ -262,6 +268,152 @@ fn result(response: CallToolResponse) -> CallToolResult {
 }
 fn server(fake: Arc<FakeBackend>) -> McpServer {
     McpServer::with_backend(fake, WritePolicy::new(true, ["board".into()]))
+}
+
+#[tokio::test]
+async fn maintenance_tools_keep_targets_and_require_policy_and_confirmation() {
+    for (name, operation) in [
+        ("clear_serial", "clear_serial"),
+        ("switch_usb3", "switch_usb3"),
+        ("export_serial_log", "export_serial_log"),
+    ] {
+        for enabled in [false, true] {
+            let backend = FakeBackend::new();
+            let mcp = McpServer::with_backend(
+                backend.clone(),
+                WritePolicy::new(enabled, ["board".into()]),
+            );
+            let (client, service, _) = connect(mcp, false).await;
+            let arguments = |confirmed: bool, device_id: &str| {
+                let mut value = json!({
+                    "device_id": device_id,
+                    "confirmed": confirmed,
+                    "background": true,
+                });
+                if name == "export_serial_log" {
+                    value["path"] = json!("console.log");
+                }
+                args(value)
+            };
+            let denied = client
+                .peer()
+                .call_tool(
+                    CallToolRequestParams::new(name).with_arguments(arguments(false, "board")),
+                )
+                .await
+                .unwrap();
+            assert_eq!(denied.is_error, Some(true));
+            assert_eq!(
+                denied.structured_content.unwrap()["error"]["code"],
+                if enabled {
+                    "confirmation_required"
+                } else {
+                    "write_disabled"
+                },
+            );
+            assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+            if enabled {
+                let denied = client
+                    .peer()
+                    .call_tool(
+                        CallToolRequestParams::new(name).with_arguments(arguments(true, "other")),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    denied.structured_content.unwrap()["error"]["code"],
+                    "device_not_allowed",
+                );
+                assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+                let started = client
+                    .peer()
+                    .call_tool(
+                        CallToolRequestParams::new(name).with_arguments(arguments(true, "board")),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(started.is_error, Some(false));
+                let task_id = started.structured_content.unwrap()["operation"]["task_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let request = backend.requests.lock().unwrap()[0].clone();
+                assert_eq!(request["operation"], operation);
+                assert_eq!(request["device_id"], "board");
+                if name == "export_serial_log" {
+                    assert_eq!(request["path"], "console.log");
+                }
+                backend.steps.add_permits(3);
+                backend.wait_task(&task_id).await.unwrap();
+            }
+            client.cancel().await.unwrap();
+            service.cancel().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn secure_mode_query_works_with_read_only_policy() {
+    let backend = FakeBackend::new();
+    let mcp = McpServer::with_backend(backend.clone(), WritePolicy::new(false, ["board".into()]));
+    let (client, service, _) = connect(mcp, false).await;
+    let peer = client.peer().clone();
+    let call = tokio::spawn(async move {
+        peer.call_tool(
+            CallToolRequestParams::new("detect_secure_mode")
+                .with_arguments(args(json!({"device_id":"board"}))),
+        )
+        .await
+        .unwrap()
+    });
+    backend.start_entered.notified().await;
+    backend.steps.add_permits(3);
+    assert_eq!(call.await.unwrap().is_error, Some(false));
+    assert_eq!(
+        backend.requests.lock().unwrap()[0],
+        json!({"operation":"query","device_id":"board","query":"secure_mode"}),
+    );
+    client.cancel().await.unwrap();
+    service.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn serial_log_export_streams_progress_and_propagates_request_cancellation() {
+    let backend = FakeBackend::new();
+    let mcp = server(backend.clone());
+    let (client, service, observer) = connect(mcp.clone(), false).await;
+    let mut context = RequestContext::new(NumberOrString::Number(17), service.peer().clone());
+    context
+        .meta
+        .set_progress_token(ProgressToken(NumberOrString::String("serial-log".into())));
+    let ct = context.ct.clone();
+    let call = tokio::spawn(async move {
+        mcp.dispatch(
+            "export_serial_log",
+            args(json!({"device_id":"board","path":"console.log","confirmed":true})),
+            &context,
+        )
+        .await
+        .unwrap()
+    });
+    backend.start_entered.notified().await;
+    backend.steps.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(2), observer.progress_seen.notified())
+        .await
+        .unwrap();
+    assert!(!call.is_finished());
+    ct.cancel();
+    tokio::task::yield_now().await;
+    backend.steps.add_permits(1);
+    let result = result(call.await.unwrap());
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(
+        result.structured_content.unwrap()["operation"]["state"],
+        "cancelled"
+    );
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+    client.cancel().await.unwrap();
+    service.cancel().await.unwrap();
 }
 
 #[tokio::test]

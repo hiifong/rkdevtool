@@ -216,7 +216,7 @@ export default {
     pickBoot: "Select Boot file",
     pickFirmware: "Select firmware file",
     pickExtractDir: "Select extract output folder",
-    pickSerialLogDir: "Select serial log output folder",
+    pickSerialLog: "Save serial log",
     pickExportImage: "Choose export image save location",
     selectBootFirst: "Select Boot path first",
     selectFirmwareFirst: "Select firmware path first",

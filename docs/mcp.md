@@ -66,6 +66,10 @@ types. Unknown fields and invalid mode values are rejected.
 | ------------------------------------ | -------------------------------------------------------------- |
 | `list_devices`                       | List allowed connected targets and their opaque IDs            |
 | `get_device_info`, `read_partitions` | Query an exact board and its current storage                   |
+| `detect_secure_mode`                 | Query secure mode in Maskrom                                   |
+| `clear_serial`                       | Clear the stored serial number                                 |
+| `export_serial_log`                  | Stream the Loader's serial log to a new server-local file      |
+| `switch_usb3`                        | Request USB3 and reconnect to the marked target                |
 | `inspect_firmware`                   | Inspect a server-local RKFW/RKAF package or Loader             |
 | `prepare_flash`                      | Validate a package or image without changing the device        |
 | `download_loader`                    | Start RAM Loader from a Loader binary or full firmware package |
@@ -77,11 +81,40 @@ types. Unknown fields and invalid mode values are rejected.
 | `get_operation`, `watch_operation`   | Query or observe existing work                                 |
 | `cancel_operation`                   | Request cancellation and inspect its eventual state            |
 
-`download_loader`, storage changes, flashing, erase, export, reset and custom
+`download_loader`, storage changes, flashing, erase, export, serial clearing,
+USB3 switching, reset and custom
 cancellation tools require the write policy and confirmation. Export changes a
 host file even though it does not change device data. OS device locks coordinate
 CLI, desktop and MCP processes, so two products cannot operate on the same board
 at once. Standard task cancellation cancels an already authorized task.
+
+These tools use Rust RockUSB directly and share the existing background-task,
+progress and cancellation interfaces. `detect_secure_mode` is read-only; serial
+clearing and log export need a compatible Loader. `export_serial_log` still
+requires write policy and confirmation because it creates a host file. It
+preserves raw log bytes and refuses to overwrite an existing file:
+
+```json
+{
+  "device_id": "board-id",
+  "path": "/logs/serial-console.log",
+  "confirmed": true,
+  "background": true
+}
+```
+
+`clear_serial` and `switch_usb3` accept `device_id`, `confirmed`, and optional
+`background`. Serial clearing does not erase partitions or reset the board.
+Native USB3 switching waits for a unique marker with matching VID/PID and mode,
+keeps both USB identities locked, and confirms SuperSpeed. It can change the
+public device ID; use discovery again before another operation. Secure-mode
+detection does not program eFuses. Unsupported capabilities return an error
+without an external-tool fallback.
+
+The native USB3 reconnect wait is bounded to 30 seconds; macOS/Linux also bound
+the preceding command to 30 seconds. On Windows, the official driver's
+synchronous I/O cannot be interrupted by the task cancellation token. A request
+to cancel is applied at the next boundary after that driver call returns.
 
 ## Firmware upgrade workflow
 

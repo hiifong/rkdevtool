@@ -50,7 +50,7 @@ struct Cli {
     /// Inspect the operation without downloading a Loader, writing files or changing the device.
     #[arg(long, global = true)]
     dry_run: bool,
-    /// Explicitly authorize erase operations.
+    /// Explicitly authorize erase operations and serial-number clearing.
     #[arg(long, global = true)]
     yes: bool,
     #[command(subcommand)]
@@ -86,6 +86,9 @@ enum Command {
     /// Read device capabilities.
     #[command(visible_alias = "rcb")]
     Capability,
+    /// Read secure boot mode on a supported Maskrom device.
+    #[command(visible_alias = "rsm")]
+    SecureMode,
     /// Test device readiness.
     #[command(visible_alias = "td")]
     TestDevice,
@@ -158,6 +161,15 @@ enum Command {
         #[arg(long, value_parser = parse_count)]
         count: Option<u64>,
     },
+    /// Clear the device's stored serial number; requires --yes.
+    #[command(visible_alias = "cs")]
+    ClearSerial,
+    /// Export the device's serial console log to a new local file.
+    #[command(visible_alias = "rcl")]
+    ExportSerialLog { path: PathBuf },
+    /// Request USB3 operation on a supported RockUSB device.
+    #[command(visible_alias = "su3")]
+    SwitchUsb3,
     /// Reboot the device after any pending write has completed.
     #[command(visible_alias = "rd")]
     Reboot,
@@ -223,6 +235,7 @@ impl Command {
             Self::FlashId => "flash-id",
             Self::FlashInfo => "flash-info",
             Self::Capability => "capability",
+            Self::SecureMode => "secure-mode",
             Self::TestDevice => "test-device",
             Self::Storage => "storage",
             Self::SwitchStorage { .. } => "switch-storage",
@@ -234,6 +247,9 @@ impl Command {
             Self::EraseFlash => "erase-flash",
             Self::Erase { .. } => "erase",
             Self::ExportImage { .. } => "export-image",
+            Self::ClearSerial => "clear-serial",
+            Self::ExportSerialLog { .. } => "export-serial-log",
+            Self::SwitchUsb3 => "switch-usb3",
             Self::Reboot => "reboot",
             Self::Maskrom => "maskrom",
             Self::FirmwareInfo { .. } => "firmware-info",
@@ -306,6 +322,12 @@ fn preflight(cli: &Cli) -> Result<Option<DownloadConfig>, NativeError> {
             "Erase requires explicit --yes (or --dry-run for inspection)",
         ));
     }
+    if matches!(cli.command, Command::ClearSerial) && !cli.yes && !cli.dry_run {
+        return Err(NativeError::new(
+            "confirmation_required",
+            "Clearing the serial number requires explicit --yes (or --dry-run for inspection)",
+        ));
+    }
     match &cli.command {
         Command::DownloadBoot { path }
         | Command::WriteImage { path, .. }
@@ -349,24 +371,28 @@ fn preflight(cli: &Cli) -> Result<Option<DownloadConfig>, NativeError> {
                 .checked_add(*count)
                 .ok_or_else(|| NativeError::invalid("Sector range overflows"))?;
         }
-        Command::ExportImage { path, start, count } => {
-            if path.is_dir() {
-                return Err(NativeError::invalid("Export destination is a directory"));
-            }
-            if let Some(count) = count {
-                start
-                    .checked_add(*count)
-                    .ok_or_else(|| NativeError::invalid("Sector range overflows"))?;
-            }
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                if !parent.is_dir() {
-                    return Err(NativeError::invalid(
-                        "Export parent directory does not exist",
-                    ));
-                }
-            }
+        Command::ExportImage {
+            start,
+            count: Some(count),
+            ..
+        } => {
+            start
+                .checked_add(*count)
+                .ok_or_else(|| NativeError::invalid("Sector range overflows"))?;
         }
         _ => {}
+    }
+    if let Command::ExportImage { path, .. } | Command::ExportSerialLog { path } = &cli.command {
+        if path.is_dir() {
+            return Err(NativeError::invalid("Export destination is a directory"));
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if !parent.is_dir() {
+                return Err(NativeError::invalid(
+                    "Export parent directory does not exist",
+                ));
+            }
+        }
     }
     if let Command::WriteImage {
         partition: Some(name),
@@ -420,6 +446,7 @@ fn request(
         Command::FlashId => Some(DeviceQuery::FlashId),
         Command::FlashInfo => Some(DeviceQuery::FlashInfo),
         Command::Capability => Some(DeviceQuery::Capability),
+        Command::SecureMode => Some(DeviceQuery::SecureMode),
         Command::TestDevice => Some(DeviceQuery::Test),
         Command::Storage => Some(DeviceQuery::Storage),
         _ => None,
@@ -502,6 +529,12 @@ fn request(
             start: *start,
             count: *count,
         },
+        Command::ClearSerial => OperationRequest::ClearSerial { device_id },
+        Command::ExportSerialLog { path } => OperationRequest::ExportSerialLog {
+            device_id,
+            path: path.clone(),
+        },
+        Command::SwitchUsb3 => OperationRequest::SwitchUsb3 { device_id },
         Command::Reboot => OperationRequest::Reboot {
             device_id,
             maskrom: false,
@@ -537,6 +570,8 @@ fn write_event(
                         | "write_gpt"
                         | "write_idblock"
                         | "export"
+                        | "serial_log"
+                        | "clear_serial"
                 );
                 let quantity = if bytes {
                     progress
@@ -823,6 +858,54 @@ mod tests {
         assert!(preflight(&cli).is_ok());
     }
     #[test]
+    fn native_maintenance_commands_have_aliases_and_clear_serial_requires_consent() {
+        for (canonical, alias) in [
+            ("secure-mode", "rsm"),
+            ("clear-serial", "cs"),
+            ("switch-usb3", "su3"),
+        ] {
+            let cli = Cli::try_parse_from(["rkdevtool-cli", alias]).unwrap();
+            assert_eq!(cli.command.name(), canonical);
+        }
+        let clear = Cli::try_parse_from(["rkdevtool-cli", "cs"]).unwrap();
+        assert_eq!(preflight(&clear).unwrap_err().code, "confirmation_required");
+        for flag in ["--yes", "--dry-run"] {
+            let clear = Cli::try_parse_from(["rkdevtool-cli", "cs", flag]).unwrap();
+            assert!(preflight(&clear).is_ok());
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("serial.log");
+        let export = Cli::try_parse_from(["rkdevtool-cli", "rcl", path.to_str().unwrap()]).unwrap();
+        assert_eq!(export.command.name(), "export-serial-log");
+        assert!(preflight(&export).is_ok());
+        assert!(!path.exists());
+        let invalid =
+            Cli::try_parse_from(["rkdevtool-cli", "rcl", directory.path().to_str().unwrap()])
+                .unwrap();
+        assert!(preflight(&invalid).is_err());
+    }
+    #[test]
+    fn maintenance_requests_preserve_the_selected_target_and_output_path() {
+        for (alias, operation) in [("cs", "clear_serial"), ("su3", "switch_usb3")] {
+            let cli = Cli::try_parse_from(["rkdevtool-cli", alias, "--yes"]).unwrap();
+            let request = request(&cli, "selected-board".into(), None).unwrap();
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                json!({"operation":operation,"device_id":"selected-board"}),
+            );
+        }
+        let query = Cli::try_parse_from(["rkdevtool-cli", "rsm"]).unwrap();
+        assert_eq!(
+            serde_json::to_value(request(&query, "selected-board".into(), None).unwrap()).unwrap(),
+            json!({"operation":"query","device_id":"selected-board","query":"secure_mode"}),
+        );
+        let export = Cli::try_parse_from(["rkdevtool-cli", "rcl", "console.log"]).unwrap();
+        assert_eq!(
+            serde_json::to_value(request(&export, "selected-board".into(), None).unwrap()).unwrap(),
+            json!({"operation":"export_serial_log","device_id":"selected-board","path":"console.log"}),
+        );
+    }
+    #[test]
     fn selection_never_guesses_between_boards() {
         let board = |id: &str| DeviceDescriptor {
             id: id.into(),
@@ -920,7 +1003,13 @@ mod tests {
     #[test]
     fn byte_progress_stages_use_units_and_rewrite_the_terminal_line() {
         let total = 2 << 20;
-        for stage in ["download_loader", "hash_source", "check_source"] {
+        for stage in [
+            "download_loader",
+            "hash_source",
+            "check_source",
+            "serial_log",
+            "clear_serial",
+        ] {
             let mut plain = Vec::new();
             let mut terminal = Vec::new();
             let mut jsonl = Vec::new();

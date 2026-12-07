@@ -244,41 +244,112 @@ test("USB transfers own only the requested bytes and leave source memory attache
   worker.dispose();
 });
 
-test("export sink waits for each host write and tags the owning operation", async () => {
-  let writesReturned = 0;
+for (const method of ["exportImage", "exportSerialLog"])
+  test(`${method} sink waits for each host write and tags the owning operation`, async () => {
+    let writesReturned = 0;
+    const worker = runtime(
+      class {
+        async [method](sink, start, count) {
+          if (method === "exportImage") {
+            assert.equal(start, 10);
+            assert.equal(count, 2);
+          }
+          await sink.write(new Uint8Array([1, 2]));
+          writesReturned++;
+          await sink.write(new Uint8Array([3, 4]));
+          writesReturned++;
+          return { exported: true };
+        }
+        cancel() {}
+        free() {}
+      },
+    );
+    await worker.start();
+    const exporting = worker.request(
+      "session",
+      method === "exportImage" ? [method, 10, 2] : [method],
+    );
+    await tick();
+    assert.equal(worker.host().length, 1);
+    assert.equal(writesReturned, 0);
+    assert.equal(worker.host()[0].operationId, exporting.id);
+    worker.reply(worker.host()[0]);
+    await tick();
+    assert.equal(worker.host().length, 2);
+    assert.equal(writesReturned, 1);
+    assert.equal(worker.host()[1].method, "sinkWrite");
+    worker.reply(
+      worker.host()[1],
+      undefined,
+      Object.assign(new Error("Disk full"), { code: "quota" }),
+    );
+    await assert.rejects(exporting, { code: "quota" });
+    assert.equal(writesReturned, 1);
+    worker.dispose();
+  });
+
+test("advanced commands and USB3 marker reconnect use explicit worker capabilities", async () => {
+  const calls = [];
   const worker = runtime(
     class {
-      async exportImage(sink, start, count) {
-        assert.equal(start, 10);
-        assert.equal(count, 2);
-        await sink.write(new Uint8Array([1, 2]));
-        writesReturned++;
-        await sink.write(new Uint8Array([3, 4]));
-        writesReturned++;
-        return { exported: true };
+      constructor(bridge) {
+        this.bridge = bridge;
+      }
+      async clearSerial() {
+        calls.push("clear");
+        return { serial_cleared: true };
+      }
+      async switchUsb3() {
+        return {
+          usb3_requested: true,
+          reconnect_required: !(await this.bridge.switchUsb3Reconnect("a1b2c3d4")),
+          reconnect_tag: "a1b2c3d4",
+        };
       }
       cancel() {}
       free() {}
     },
   );
   await worker.start();
-  const exporting = worker.request("session", ["exportImage", 10, 2]);
+  assert.deepEqual(await worker.request("session", ["clearSerial"]), { serial_cleared: true });
+  assert.deepEqual(calls, ["clear"]);
+  const switching = worker.request("session", ["switchUsb3"]);
   await tick();
-  assert.equal(worker.host().length, 1);
-  assert.equal(writesReturned, 0);
-  assert.equal(worker.host()[0].operationId, exporting.id);
-  worker.reply(worker.host()[0]);
-  await tick();
-  assert.equal(worker.host().length, 2);
-  assert.equal(writesReturned, 1);
-  assert.equal(worker.host()[1].method, "sinkWrite");
-  worker.reply(
-    worker.host()[1],
-    undefined,
-    Object.assign(new Error("Disk full"), { code: "quota" }),
+  assert.equal(worker.host()[0].method, "switchUsb3Reconnect");
+  assert.deepEqual(worker.host()[0].args, ["a1b2c3d4"]);
+  worker.reply(worker.host()[0], false);
+  assert.deepEqual(await switching, {
+    usb3_requested: true,
+    reconnect_required: true,
+    reconnect_tag: "a1b2c3d4",
+  });
+  worker.dispose();
+});
+
+test("secure-mode queries request descriptor mode through the worker host without a Loader probe", async () => {
+  const worker = runtime(
+    class {
+      constructor(bridge) {
+        this.bridge = bridge;
+      }
+      async query(kind) {
+        assert.equal(kind, "secure_mode");
+        if (!(await this.bridge.isMaskrom())) throw new Error("Maskrom is required");
+        return { secure_mode: true };
+      }
+      cancel() {}
+      free() {}
+    },
   );
-  await assert.rejects(exporting, { code: "quota" });
-  assert.equal(writesReturned, 1);
+  await worker.start();
+  const querying = worker.request("session", ["query", "secure_mode"]);
+  await tick();
+  assert.deepEqual(
+    worker.host().map((request) => request.method),
+    ["isMaskrom"],
+  );
+  worker.reply(worker.host()[0], true);
+  assert.deepEqual(await querying, { secure_mode: true });
   worker.dispose();
 });
 

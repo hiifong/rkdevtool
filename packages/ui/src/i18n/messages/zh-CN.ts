@@ -212,7 +212,7 @@ export default {
     pickBoot: "选择 Boot 文件",
     pickFirmware: "选择固件文件",
     pickExtractDir: "选择解包输出位置",
-    pickSerialLogDir: "选择串口日志保存位置",
+    pickSerialLog: "保存串口日志",
     pickExportImage: "选择导出镜像保存位置",
     selectBootFirst: "请先选择 Boot 路径",
     selectFirmwareFirst: "请先选择固件路径",

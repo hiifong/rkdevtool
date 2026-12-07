@@ -37,6 +37,9 @@ export interface BrowserImageRequest {
 export interface BrowserSession {
   query(kind: string): Promise<unknown>;
   switchStorage(storage: string): Promise<void>;
+  clearSerial(): Promise<unknown>;
+  switchUsb3(): Promise<unknown>;
+  exportSerialLog(sink: { write(bytes: Uint8Array): Promise<void> }): Promise<unknown>;
   downloadLoader(blob: Blob): Promise<unknown>;
   prepareFirmware(blob: Blob, verify: boolean, noReboot: boolean): Promise<BrowserPlan>;
   prepareImage(blob: Blob, request: BrowserImageRequest): Promise<BrowserPlan>;

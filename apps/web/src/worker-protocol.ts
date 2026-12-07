@@ -11,6 +11,9 @@ export interface SerializedError {
 export type SessionMethod =
   | "query"
   | "switchStorage"
+  | "clearSerial"
+  | "switchUsb3"
+  | "exportSerialLog"
   | "downloadLoader"
   | "prepareFirmware"
   | "prepareImage"
@@ -19,11 +22,21 @@ export type SessionMethod =
   | "reset"
   | "exportImage";
 export type HostMethod =
-  "writeControl" | "writeBulk" | "readBulk" | "sleep" | "reconnect" | "sinkWrite";
+  | "writeControl"
+  | "writeBulk"
+  | "readBulk"
+  | "sleep"
+  | "reconnect"
+  | "switchUsb3Reconnect"
+  | "isMaskrom"
+  | "sinkWrite";
 
 export const SESSION_METHODS: ReadonlySet<string> = new Set<SessionMethod>([
   "query",
   "switchStorage",
+  "clearSerial",
+  "switchUsb3",
+  "exportSerialLog",
   "downloadLoader",
   "prepareFirmware",
   "prepareImage",
@@ -38,6 +51,8 @@ export const HOST_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   "readBulk",
   "sleep",
   "reconnect",
+  "switchUsb3Reconnect",
+  "isMaskrom",
   "sinkWrite",
 ]);
 

@@ -12,9 +12,6 @@ export interface DeviceSnapshot {
 }
 export interface ToolInfo {
   version: string;
-  platform_dir: string;
-  tool_path: string;
-  legacy_available?: boolean;
 }
 export interface FirmwareInfo {
   format: string;
@@ -66,7 +63,6 @@ export interface ClientCapabilities {
   connect: boolean;
   directoryExtraction: boolean;
   exportImage: boolean;
-  legacyTools: boolean;
   appUpdates: boolean;
   nativePaths: boolean;
 }

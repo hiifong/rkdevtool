@@ -200,6 +200,10 @@ export function createBrowserClient(
 ): AppClient & { cancel(): void } {
   const devicesById = new Map<string, UsbDevice>();
   const ids = new WeakMap<UsbDevice, string>();
+  // A bridge may prove that a new USB object replaced the selected one before
+  // getDevices drops the old enumeration. Do not expose that stale object as a
+  // second target or let it overwrite the selected identity.
+  const replacedDevices = new WeakSet<UsbDevice>();
   const verifiedLoaders = new WeakSet<UsbDevice>();
   const disconnects = new WeakMap<UsbDevice, number>();
   const loaderAttempts = new WeakMap<UsbDevice, LoaderAttempt>();
@@ -335,7 +339,9 @@ export function createBrowserClient(
   }
   async function refreshDevices(): Promise<DeviceSnapshot> {
     const current = ++scan;
-    const connected = (await usb().getDevices()).filter(isRockusbDevice);
+    const connected = (await usb().getDevices()).filter(
+      (device) => isRockusbDevice(device) && !replacedDevices.has(device),
+    );
     if (current !== scan) return snapshot();
     const pending = pendingMaskrom;
     if (pending && selected === pending.id) {
@@ -422,6 +428,9 @@ export function createBrowserClient(
     return {
       query: (kind) => invoke(() => session.query(kind)),
       switchStorage: (storage) => invoke(() => session.switchStorage(storage)),
+      clearSerial: () => invoke(() => session.clearSerial()),
+      switchUsb3: () => invoke(() => session.switchUsb3()),
+      exportSerialLog: (sink) => invoke(() => session.exportSerialLog(sink)),
       downloadLoader: (blob) => invoke(() => session.downloadLoader(blob)),
       prepareFirmware: (blob, verify, noReboot) =>
         invoke(() => session.prepareFirmware(blob, verify, noReboot)),
@@ -505,7 +514,13 @@ export function createBrowserClient(
           throw error;
         } finally {
           activeSession = undefined;
-          if (bridge.isConnected()) ids.set(bridge.device, target.id);
+          if (bridge.isConnected()) {
+            if (bridge.device !== target.device) {
+              replacedDevices.add(target.device);
+              ids.delete(target.device);
+            }
+            ids.set(bridge.device, target.id);
+          }
           const cleanupErrors: Error[] = [];
           try {
             await session?.free();
@@ -805,8 +820,6 @@ export function createBrowserClient(
   }
   async function runAction(action: string, params: ActionParams = {}): Promise<string> {
     if (action === "read-chip-info") return readChipInfo();
-    if (["clear-serial", "detect-secure-mode", "export-serial-log", "switch-usb3"].includes(action))
-      throw new Error("This compatibility command is available in the desktop application");
     return run(
       async (session, device) => {
         const queries = {
@@ -815,6 +828,7 @@ export function createBrowserClient(
           "read-capability": "capability",
           "test-device": "test",
           "get-current-storage": "storage",
+          "detect-secure-mode": "secure_mode",
         };
         let result: unknown;
         const requested = queries[action as keyof typeof queries];
@@ -837,22 +851,38 @@ export function createBrowserClient(
           }
         } else if (action === "switch-storage")
           result = await session.switchStorage(params.start_sector?.trim() || "1");
-        else if (action === "erase-sector")
+        else if (action === "clear-serial") result = await session.clearSerial();
+        else if (action === "switch-usb3") {
+          result = await session.switchUsb3();
+          invalidateSessionMode(session);
+          if ((result as { reconnect_required?: boolean })?.reconnect_required) {
+            selected = null;
+            log({
+              text: "USB3 switch requested. Click Connect and select the same board to authorize its new USB identity; the browser cannot verify the negotiated USB speed.",
+              level: "info",
+            });
+          }
+        } else if (action === "erase-sector")
           result = await session.erase(
             sector(params.start_sector, 0),
             sector(params.sector_count, 1),
           );
         else if (action === "erase-all") result = await session.erase(0, null);
-        else if (action === "export-image") {
+        else if (action === "export-image" || action === "export-serial-log") {
           if (!params.output_path) throw new Error("Choose an export file first");
           const destination = resources.output(params.output_path);
           const stream = await destination.createWritable();
           try {
-            result = await session.exportImage(
-              { write: (bytes) => stream.write(bytes) },
-              sector(params.start_sector, 0),
-              params.sector_count?.trim() ? sector(params.sector_count) : null,
-            );
+            const sink = { write: (bytes: Uint8Array) => stream.write(bytes) };
+            result =
+              action === "export-serial-log"
+                ? await session.exportSerialLog(sink)
+                : await session.exportImage(
+                    sink,
+                    sector(params.start_sector, 0),
+                    params.sector_count?.trim() ? sector(params.sector_count) : null,
+                  );
+            checkCancellation();
             await stream.close();
           } catch (error) {
             await stream.abort(error).catch(() => {});
@@ -871,7 +901,6 @@ export function createBrowserClient(
       connect: true,
       directoryExtraction: false,
       exportImage: dependencies.exportImage ?? false,
-      legacyTools: false,
       appUpdates: false,
       nativePaths: false,
     },
@@ -885,6 +914,9 @@ export function createBrowserClient(
         const chosen = await (dependencies.requestDevice ?? requestRockchipDevice)(usb());
         if (!isRockusbDevice(chosen))
           throw new Error("The selected device has no compatible RockUSB interface");
+        // A later physical reconnect may reuse an earlier USB object. Only an
+        // explicit picker selection can authorize using a retired object again.
+        replacedDevices.delete(chosen);
         pendingMaskrom = undefined;
         await refreshDevices();
         const id = identity(chosen);
@@ -903,8 +935,6 @@ export function createBrowserClient(
     },
     getToolInfo: async () => ({
       version: `RKDevTool ${dependencies.version ?? packageInfo.version} · Rust / WASM / WebUSB`,
-      platform_dir: "web",
-      tool_path: "",
     }),
     listDevices: () => refreshDevices(),
     selectDevice: async (id) => {

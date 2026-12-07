@@ -54,6 +54,7 @@
         "flash_id",
         "flash_info",
         "capability",
+        "secure_mode",
         "storage",
         "partitions",
         "test"
@@ -305,6 +306,48 @@
             }
           },
           "required": ["operation", "device_id", "storage"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "device_id": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string",
+              "const": "clear_serial"
+            }
+          },
+          "required": ["operation", "device_id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "device_id": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string",
+              "const": "export_serial_log"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": ["operation", "device_id", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "device_id": {
+              "type": "string"
+            },
+            "operation": {
+              "type": "string",
+              "const": "switch_usb3"
+            }
+          },
+          "required": ["operation", "device_id"]
         }
       ]
     },

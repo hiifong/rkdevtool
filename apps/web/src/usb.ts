@@ -286,6 +286,9 @@ export class BrowserUsbBridge {
   isConnected() {
     return this.connected;
   }
+  async isMaskrom(): Promise<boolean> {
+    return ((this.current.usbVersionSubminor ?? 0) & 1) === 0;
+  }
 
   async open() {
     if (this.disposed || this.invalidated)
@@ -433,6 +436,42 @@ export class BrowserUsbBridge {
     this.reconnectDeadline = Date.now() + this.reconnectTimeout;
     try {
       await this.reconnectWithinBudget();
+    } finally {
+      this.reconnectDeadline = undefined;
+    }
+  }
+  /** USB3 changes the serial to a one-use marker; no original-device fallback is safe. */
+  async switchUsb3Reconnect(tag: string): Promise<boolean> {
+    if (!/^[0-9a-f]{8}$/i.test(tag)) throw new Error("Invalid USB3 reconnect marker");
+    const original = this.current;
+    await this.release();
+    this.connected = false;
+    this.reconnectDeadline = Date.now() + this.authorizationTimeout;
+    try {
+      while (Date.now() < this.reconnectDeadline) {
+        const matches = (await this.withTimeout(this.usb.getDevices())).filter(
+          (device) =>
+            isRockusbDevice(device) &&
+            device.vendorId === original.vendorId &&
+            device.productId === original.productId &&
+            ((device.usbVersionSubminor ?? 0) & 1) === ((original.usbVersionSubminor ?? 0) & 1) &&
+            deviceSerial(device) === tag,
+        );
+        if (matches.length > 1)
+          throw Object.assign(new Error("USB3 reconnect marker matches multiple devices"), {
+            code: "reconnect_required",
+          });
+        if (matches.length === 1) {
+          this.current = matches[0]!;
+          this.connected = true;
+          await this.open();
+          return true;
+        }
+        await this.sleep(
+          Math.max(1, Math.min(this.pollInterval, this.reconnectDeadline - Date.now())),
+        );
+      }
+      return false;
     } finally {
       this.reconnectDeadline = undefined;
     }

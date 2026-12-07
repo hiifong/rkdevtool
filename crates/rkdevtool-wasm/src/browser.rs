@@ -134,6 +134,7 @@ impl WebSession {
             "capability" => {
                 json!({"capability":session.device_mut().capability().await.map_err(failure)?.inner()})
             }
+            "secure_mode" => json!({"secure_mode":session.secure_mode().await.map_err(failure)?}),
             "storage" => {
                 let storage = session.device_mut().storage().await.map_err(failure)?;
                 json!({"index":u8::from(storage),"name":storage.to_string(),"label":rkdevtool_core::session::storage_name(storage)})
@@ -158,6 +159,44 @@ impl WebSession {
             .switch_storage(parse_storage(&storage).map_err(failure)?)
             .await
             .map_err(failure)
+    }
+
+    #[wasm_bindgen(js_name = clearSerial)]
+    pub async fn clear_serial(&self) -> Result<JsValue, JsValue> {
+        self.acquire()?
+            .session()
+            .clear_serial()
+            .await
+            .map_err(failure)?;
+        js(&json!({"serial_cleared":true}))
+    }
+
+    #[wasm_bindgen(js_name = exportSerialLog)]
+    pub async fn export_serial_log(&self, sink: JsValue) -> Result<JsValue, JsValue> {
+        let mut sink = BrowserSink { bridge: sink };
+        let bytes = self
+            .acquire()?
+            .session()
+            .export_serial_log(&mut sink)
+            .await
+            .map_err(failure)?;
+        js(&json!({"bytes_exported":bytes}))
+    }
+
+    #[wasm_bindgen(js_name = switchUsb3)]
+    pub async fn switch_usb3(&self) -> Result<JsValue, JsValue> {
+        // The marker is correlation data, not a device credential. Combine the
+        // browser clock and a fresh random value to avoid reusing a prior tag.
+        let nonce =
+            (js_sys::Math::random() * f64::from(u32::MAX)) as u32 ^ js_sys::Date::now() as u32;
+        let tag = format!("{nonce:08X}");
+        let result = self
+            .acquire()?
+            .session()
+            .switch_usb3(tag.as_bytes().try_into().unwrap())
+            .await
+            .map_err(failure)?;
+        js(&result)
     }
 
     #[wasm_bindgen(js_name = downloadLoader)]

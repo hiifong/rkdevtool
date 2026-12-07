@@ -21,6 +21,8 @@ interface UsbBridge {
   readBulk(length: number): Promise<Uint8Array>;
   sleep(milliseconds: number): Promise<void>;
   reconnect(): Promise<void>;
+  switchUsb3Reconnect(tag: string): Promise<boolean>;
+  isMaskrom(): Promise<boolean>;
 }
 
 export interface WorkerEndpoint {
@@ -123,6 +125,12 @@ export async function createWorkerWasm(
           break;
         case "reconnect":
           await bridge.reconnect();
+          break;
+        case "switchUsb3Reconnect":
+          value = await bridge.switchUsb3Reconnect(args[0] as string);
+          break;
+        case "isMaskrom":
+          value = await bridge.isMaskrom();
           break;
         case "sinkWrite": {
           const sink =
@@ -231,6 +239,18 @@ export async function createWorkerWasm(
     }
     switchStorage(storage: string) {
       return this.invoke<void>("switchStorage", [storage]);
+    }
+    clearSerial() {
+      return this.invoke("clearSerial", []);
+    }
+    switchUsb3() {
+      return this.invoke("switchUsb3", []);
+    }
+    exportSerialLog(sink: { write(bytes: Uint8Array): Promise<void> }) {
+      return this.invoke("exportSerialLog", [], {
+        sessionId: this.id,
+        write: (bytes) => sink.write(bytes),
+      });
     }
     downloadLoader(blob: Blob) {
       return this.invoke("downloadLoader", [blob]);

@@ -154,98 +154,6 @@ const OTHER_BOARD: &str = "mock-board-b";
 const SECTORS: u32 = 4096;
 const WRITE_CHUNK: usize = 128 * 512;
 
-#[cfg(unix)]
-struct ToolOnlyProvider {
-    id: String,
-}
-
-#[cfg(unix)]
-#[async_trait::async_trait]
-impl DeviceProvider for ToolOnlyProvider {
-    async fn list(&self) -> Result<Vec<DeviceDescriptor>> {
-        Ok(vec![DeviceDescriptor {
-            id: self.id.clone(),
-            mode: "Loader".into(),
-            label: "Legacy test target".into(),
-        }])
-    }
-    async fn open(&self, _: &str) -> Result<Connection> {
-        panic!("Official tool execution must never open a native USB handle");
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn legacy_worker_holds_service_and_os_locks_until_cancelled_child_exits() {
-    use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
-    let id = root.path().to_string_lossy().into_owned();
-    let service = NativeService::with_provider(
-        root.path().into(),
-        Arc::new(ToolOnlyProvider { id: id.clone() }),
-    );
-    let tool = LegacyTool::new(root.path().into());
-    tokio::fs::write(
-        tool.executable_path(),
-        "#!/bin/sh\nprintf 'legacy-ready\\n'\nexec sleep 10\n",
-    )
-    .await
-    .unwrap();
-    tokio::fs::set_permissions(
-        tool.executable_path(),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .await
-    .unwrap();
-    let ready = Arc::new(Semaphore::new(0));
-    let callback_ready = ready.clone();
-    let worker_service = service.clone();
-    let worker_id = id.clone();
-    let request = tokio::spawn(async move {
-        worker_service
-            .run_legacy(
-                &worker_id,
-                &tool,
-                LegacyAction::DetectSecureMode,
-                move |line| {
-                    if line == "legacy-ready" {
-                        callback_ready.add_permits(1);
-                    }
-                },
-            )
-            .await
-    });
-    tokio::time::timeout(Duration::from_secs(2), ready.acquire())
-        .await
-        .unwrap()
-        .unwrap()
-        .forget();
-    assert!(service.is_device_busy(&id));
-    assert!(!service.has_active_tasks());
-    assert_eq!(
-        service.start(test_request(&id)).await.unwrap_err().code,
-        "device_busy"
-    );
-    let lock_root = std::env::temp_dir().join("rkdevtool-device-locks");
-    assert_eq!(
-        crate::locks::DeviceLock::acquire(&lock_root, &id)
-            .err()
-            .unwrap()
-            .code,
-        "device_busy"
-    );
-    request.abort();
-    let _ = request.await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while service.is_device_busy(&id) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("Cancelled legacy process did not release its device");
-    assert!(crate::locks::DeviceLock::acquire(&lock_root, &id).is_ok());
-}
-
 /// Explicit handshakes keep concurrency tests independent of scheduler timing.
 struct Gate {
     entered: Semaphore,
@@ -290,6 +198,7 @@ struct MockState {
     sectors: u32,
     block_size: u16,
     flash_unavailable: bool,
+    flash_probes: usize,
     flash_id: [u8; 5],
     direct_lba: bool,
     bytes: Vec<u8>,
@@ -297,6 +206,16 @@ struct MockState {
     first_write_gate: Option<Arc<Gate>>,
     corrupt_readback: bool,
     writes: Vec<(u32, usize)>,
+    vendor_writes: Vec<(u32, Vec<u8>)>,
+    vendor_short_write: bool,
+    extra_capabilities: [u8; 8],
+    secure_enabled: bool,
+    secure_queries: usize,
+    serial_log: Vec<u8>,
+    log_reads: usize,
+    log_gate: Option<Arc<Gate>>,
+    usb3_speed: Option<bool>,
+    usb3_tags: Vec<[u8; 8]>,
     lba_erases: Vec<(u32, u16)>,
     block_erases: Vec<(u32, u16)>,
     controls: Vec<u16>,
@@ -327,6 +246,7 @@ impl Default for MockState {
             sectors: SECTORS,
             block_size: 256,
             flash_unavailable: false,
+            flash_probes: 0,
             flash_id: *b"EMMC ",
             direct_lba: true,
             bytes: vec![0; SECTORS as usize * 512],
@@ -334,6 +254,16 @@ impl Default for MockState {
             first_write_gate: None,
             corrupt_readback: false,
             writes: Vec::new(),
+            vendor_writes: Vec::new(),
+            vendor_short_write: false,
+            extra_capabilities: [0; 8],
+            secure_enabled: false,
+            secure_queries: 0,
+            serial_log: Vec::new(),
+            log_reads: 0,
+            log_gate: None,
+            usb3_speed: Some(false),
+            usb3_tags: Vec::new(),
             lba_erases: Vec::new(),
             block_erases: Vec::new(),
             controls: Vec::new(),
@@ -397,6 +327,12 @@ impl Drop for MockDevice {
 
 #[async_trait::async_trait]
 impl DeviceIo for MockDevice {
+    async fn is_maskrom(&mut self) -> rkdevtool_core::Result<bool> {
+        Ok(self.0.lock().unwrap().mode == "maskrom")
+    }
+    fn usb3_ready(&self) -> Option<bool> {
+        self.0.lock().unwrap().usb3_speed
+    }
     fn connection_instance(&self) -> Option<String> {
         let state = self.0.lock().unwrap();
         state
@@ -423,7 +359,8 @@ impl DeviceIo for MockDevice {
     }
 
     async fn flash_info(&mut self) -> rkdevtool_core::Result<FlashInfo> {
-        let state = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap();
+        state.flash_probes += 1;
         if state.flash_unavailable {
             return Err(CoreError::transport("Maskrom has no flash interface"));
         }
@@ -434,16 +371,39 @@ impl DeviceIo for MockDevice {
     }
 
     async fn capability(&mut self) -> rkdevtool_core::Result<Capability> {
-        Ok(Capability::from_bytes([
-            u8::from(self.0.lock().unwrap().direct_lba),
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ]))
+        let state = self.0.lock().unwrap();
+        let mut capabilities = state.extra_capabilities;
+        capabilities[0] |= u8::from(state.direct_lba);
+        capabilities[1] |= 1;
+        Ok(Capability::from_bytes(capabilities))
+    }
+
+    async fn read_secure_mode(&mut self) -> rkdevtool_core::Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        state.secure_queries += 1;
+        Ok(state.secure_enabled)
+    }
+
+    async fn read_com_log(&mut self, data: &mut [u8]) -> rkdevtool_core::Result<()> {
+        let gate = {
+            let mut state = self.0.lock().unwrap();
+            state.log_reads += 1;
+            assert_eq!(data.len(), 65536);
+            data.fill(0);
+            data[..state.serial_log.len()].copy_from_slice(&state.serial_log);
+            state.log_gate.take()
+        };
+        if let Some(gate) = gate {
+            gate.pause().await;
+        }
+        Ok(())
+    }
+
+    async fn switch_usb3(&mut self, tag: [u8; 8]) -> rkdevtool_core::Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        state.usb3_tags.push(tag);
+        state.usb3_speed = Some(true);
+        Ok(true)
     }
 
     async fn storage(&mut self) -> rkdevtool_core::Result<StorageIndex> {
@@ -477,6 +437,15 @@ impl DeviceIo for MockDevice {
     }
 
     async fn write_lba(&mut self, start: u32, data: &[u8]) -> rkdevtool_core::Result<u32> {
+        if start == 0xfff0_0001 {
+            let mut state = self.0.lock().unwrap();
+            state.vendor_writes.push((start, data.to_vec()));
+            return Ok(if state.vendor_short_write {
+                data.len() - 1
+            } else {
+                data.len()
+            } as u32);
+        }
         let gate = {
             let mut state = self.0.lock().unwrap();
             let offset = start as usize * 512;
@@ -1074,11 +1043,11 @@ async fn nand_firmware_uses_the_packaged_ram_loader_before_raw_persistence() {
         assert_eq!(mock.writes, [(128, 512)]);
         assert!(mock.opens.iter().all(|id| id == BOARD));
         drop(mock);
-        assert!(
-            std::iter::from_fn(|| events.try_recv().ok()).any(|event| event
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+            event
                 .progress
-                .is_some_and(|progress| progress.stage == "loader_refresh"))
-        );
+                .is_some_and(|progress| progress.stage == "loader_refresh")
+        }));
     }
 }
 
@@ -2005,5 +1974,494 @@ async fn existing_export_file_is_preserved_without_opening_device() {
     let mock = state.lock().unwrap();
     assert!(mock.opens.is_empty());
     assert!(mock.writes.is_empty());
+    assert_eq!(mock.active_connections, 0);
+}
+
+fn device_log_record(payload: &[u8]) -> Vec<u8> {
+    let mut record = b"DEBU".to_vec();
+    record.extend_from_slice(&(payload.len() as u32 + 8).to_le_bytes());
+    record.extend_from_slice(payload);
+    record
+}
+
+#[tokio::test]
+async fn formerly_external_actions_stream_tasks_on_the_exact_selected_target() {
+    let (directory, service, state) = fixture();
+    let payload = [0xff, 0, b'\r', b'\n', b'A'];
+    {
+        let mut mock = state.lock().unwrap();
+        mock.mode = "maskrom".into();
+        mock.extra_capabilities = [0xa0, 0x10, 0, 0, 0, 0, 0, 0];
+        mock.secure_enabled = true;
+        mock.serial_log = device_log_record(&payload);
+    }
+    // Shell metacharacters are ordinary path characters, never command text.
+    let path = directory.path().join("device log; $(printf literal).bin");
+    let requests = [
+        (
+            OperationRequest::Query {
+                device_id: OTHER_BOARD.into(),
+                query: DeviceQuery::SecureMode,
+            },
+            "secure_mode",
+        ),
+        (
+            OperationRequest::ClearSerial {
+                device_id: OTHER_BOARD.into(),
+            },
+            "clear_serial",
+        ),
+        (
+            OperationRequest::ExportSerialLog {
+                device_id: OTHER_BOARD.into(),
+                path: path.clone(),
+            },
+            "serial_log",
+        ),
+        (
+            OperationRequest::SwitchUsb3 {
+                device_id: OTHER_BOARD.into(),
+            },
+            "switch_usb3",
+        ),
+    ];
+    for (request, stage) in requests {
+        let mut events = service.subscribe();
+        let task = service.start(request).await.unwrap();
+        assert_eq!(task.device_id, OTHER_BOARD);
+        let outcome = finish(&service, &task).await;
+        assert_eq!(
+            outcome.state,
+            TaskState::Completed,
+            "{stage}: {:?}",
+            outcome.error
+        );
+        let result = outcome.result.unwrap();
+        match stage {
+            "secure_mode" => assert_eq!(result["secure_mode"], true),
+            "clear_serial" => assert_eq!(result["serial_cleared"], true),
+            "serial_log" => assert_eq!(result["bytes_exported"], payload.len()),
+            "switch_usb3" => {
+                assert_eq!(result["usb3_requested"], true);
+                assert_eq!(result["usb3_ready"], true);
+                assert_eq!(result["reconnect_required"], false);
+            }
+            _ => unreachable!(),
+        }
+        let events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(events.iter().any(|event| {
+            event
+                .progress
+                .as_ref()
+                .is_some_and(|progress| progress.stage == stage)
+        }));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.kind == "finished")
+                .count(),
+            1
+        );
+        assert!(events.iter().all(|event| event.task_id == task.task_id));
+        assert!(events
+            .windows(2)
+            .all(|pair| pair[0].sequence < pair[1].sequence));
+    }
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), payload);
+    let mock = state.lock().unwrap();
+    assert_eq!(mock.opens, [OTHER_BOARD; 4]);
+    assert_eq!(mock.secure_queries, 1);
+    assert_eq!(mock.log_reads, 1);
+    assert_eq!(mock.vendor_writes.len(), 1);
+    assert_eq!(mock.vendor_writes[0].0, 0xfff0_0001);
+    assert_eq!(mock.vendor_writes[0].1.len(), 512);
+    assert_eq!(&mock.vendor_writes[0].1[..4], &[1, 0, 0, 0]);
+    assert!(mock.vendor_writes[0].1[4..].iter().all(|byte| *byte == 0));
+    assert_eq!(mock.usb3_tags.len(), 1);
+    assert!(mock.usb3_tags[0].iter().all(u8::is_ascii_hexdigit));
+    assert!(mock.writes.is_empty() && mock.controls.is_empty());
+    assert!(mock.lba_erases.is_empty() && mock.block_erases.is_empty());
+    assert!(mock.bytes.iter().all(|byte| *byte == 0));
+    assert_eq!(mock.bytes.len(), SECTORS as usize * 512);
+    assert_eq!(mock.resets, 0);
+    assert_eq!(mock.active_connections, 0);
+}
+
+#[tokio::test]
+async fn serial_log_export_preserves_existing_files_before_opening_usb() {
+    let (directory, service, state) = fixture();
+    let path = directory.path().join("keep-existing.log");
+    let original = b"precious serial log\0";
+    tokio::fs::write(&path, original).await.unwrap();
+    let request = OperationRequest::ExportSerialLog {
+        device_id: BOARD.into(),
+        path: path.clone(),
+    };
+    assert_eq!(
+        service.prepare(request.clone()).await.unwrap_err().code,
+        "invalid_input"
+    );
+    assert_eq!(
+        service.start(request).await.unwrap_err().code,
+        "invalid_input"
+    );
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), original);
+    let empty = OperationRequest::ExportSerialLog {
+        device_id: BOARD.into(),
+        path: PathBuf::new(),
+    };
+    assert_eq!(
+        service.start(empty).await.unwrap_err().code,
+        "invalid_input"
+    );
+    assert!(service.list_tasks().is_empty());
+    assert!(!service.is_device_busy(BOARD));
+    let mock = state.lock().unwrap();
+    assert!(mock.opens.is_empty());
+    assert_eq!(mock.log_reads, 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn serial_log_export_rejects_dangling_symlinks_without_usb_access() {
+    let (directory, service, state) = fixture();
+    let destination = directory.path().join("missing-destination.log");
+    let symlink = directory.path().join("existing-link.log");
+    std::os::unix::fs::symlink(&destination, &symlink).unwrap();
+    let request = OperationRequest::ExportSerialLog {
+        device_id: BOARD.into(),
+        path: symlink.clone(),
+    };
+    assert_eq!(
+        service.start(request).await.unwrap_err().code,
+        "invalid_input"
+    );
+    assert!(tokio::fs::symlink_metadata(symlink)
+        .await
+        .unwrap()
+        .is_symlink());
+    assert!(!destination.exists());
+    assert!(state.lock().unwrap().opens.is_empty());
+}
+
+#[tokio::test]
+async fn serial_log_create_new_protects_a_destination_created_after_prepare() {
+    let (directory, service, state) = fixture();
+    state.lock().unwrap().extra_capabilities[0] = 0x20;
+    let path = directory.path().join("appeared-after-prepare.log");
+    let plan = service
+        .prepare(OperationRequest::ExportSerialLog {
+            device_id: BOARD.into(),
+            path: path.clone(),
+        })
+        .await
+        .unwrap();
+    let opens_before_execution = state.lock().unwrap().opens.len();
+    assert!(!path.exists());
+    tokio::fs::write(&path, b"created by another process")
+        .await
+        .unwrap();
+    let task = service.start_plan(&plan.plan_id, None).await;
+    match task {
+        Err(error) => assert_eq!(error.code, "invalid_input"),
+        Ok(task) => assert_eq!(finish(&service, &task).await.state, TaskState::Failed),
+    }
+    assert_eq!(
+        tokio::fs::read(&path).await.unwrap(),
+        b"created by another process"
+    );
+    assert_eq!(state.lock().unwrap().log_reads, 0);
+    assert_eq!(state.lock().unwrap().opens.len(), opens_before_execution);
+}
+
+#[tokio::test]
+async fn unsupported_or_wrong_mode_queries_never_issue_new_usb_commands() {
+    let (directory, service, state) = fixture();
+    let secure = OperationRequest::Query {
+        device_id: BOARD.into(),
+        query: DeviceQuery::SecureMode,
+    };
+    state.lock().unwrap().extra_capabilities[0] = 0x80;
+    assert_eq!(
+        service.run(secure.clone()).await.unwrap_err().code,
+        "unsupported"
+    );
+    state.lock().unwrap().mode = "maskrom".into();
+    state.lock().unwrap().extra_capabilities = [0; 8];
+    assert_eq!(service.run(secure).await.unwrap_err().code, "unsupported");
+    assert_eq!(
+        service
+            .run(OperationRequest::SwitchUsb3 {
+                device_id: BOARD.into()
+            })
+            .await
+            .unwrap_err()
+            .code,
+        "unsupported"
+    );
+    let path = directory.path().join("unsupported.log");
+    assert_eq!(
+        service
+            .run(OperationRequest::ExportSerialLog {
+                device_id: BOARD.into(),
+                path: path.clone()
+            })
+            .await
+            .unwrap_err()
+            .code,
+        "unsupported"
+    );
+    assert!(!path.exists());
+    let mock = state.lock().unwrap();
+    assert_eq!(mock.secure_queries, 0);
+    assert_eq!(mock.log_reads, 0);
+    assert!(mock.usb3_tags.is_empty() && mock.vendor_writes.is_empty());
+    assert_eq!(mock.resets, 0);
+}
+
+#[tokio::test]
+async fn short_vendor_serial_writes_fail_the_task_without_rebooting() {
+    let (_directory, service, state) = fixture();
+    state.lock().unwrap().vendor_short_write = true;
+    let task = service
+        .start(OperationRequest::ClearSerial {
+            device_id: BOARD.into(),
+        })
+        .await
+        .unwrap();
+    let outcome = finish(&service, &task).await;
+    assert_eq!(outcome.state, TaskState::Failed);
+    assert_eq!(outcome.error.unwrap().code, "transport");
+    assert_eq!(state.lock().unwrap().vendor_writes.len(), 1);
+    assert_eq!(state.lock().unwrap().resets, 0);
+}
+
+#[tokio::test]
+async fn new_device_tasks_reject_precancelled_requests_without_opening_usb() {
+    let (directory, service, state) = fixture();
+    let path = directory.path().join("cancelled.log");
+    let requests = [
+        OperationRequest::Query {
+            device_id: BOARD.into(),
+            query: DeviceQuery::SecureMode,
+        },
+        OperationRequest::ClearSerial {
+            device_id: BOARD.into(),
+        },
+        OperationRequest::ExportSerialLog {
+            device_id: BOARD.into(),
+            path: path.clone(),
+        },
+        OperationRequest::SwitchUsb3 {
+            device_id: BOARD.into(),
+        },
+    ];
+    for request in requests {
+        let cancellation = CancellationToken::default();
+        cancellation.cancel();
+        assert_eq!(
+            service
+                .start_with_cancellation(request, cancellation)
+                .await
+                .unwrap_err()
+                .code,
+            "cancelled"
+        );
+    }
+    assert!(service.list_tasks().is_empty());
+    assert!(!service.is_device_busy(BOARD));
+    assert!(!path.exists());
+    assert!(state.lock().unwrap().opens.is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_serial_log_read_does_not_export_payload_or_report_completion() {
+    let (directory, service, state) = fixture();
+    let gate = Gate::new();
+    {
+        let mut mock = state.lock().unwrap();
+        mock.extra_capabilities[0] = 0x20;
+        mock.serial_log = device_log_record(b"must not be exported");
+        mock.log_gate = Some(gate.clone());
+    }
+    let path = directory.path().join("cancel-during-read.log");
+    let mut events = service.subscribe();
+    let task = service
+        .start(OperationRequest::ExportSerialLog {
+            device_id: BOARD.into(),
+            path: path.clone(),
+        })
+        .await
+        .unwrap();
+    gate.wait_until_entered().await;
+    service.cancel_task(&task.task_id).unwrap();
+    gate.resume();
+    let outcome = finish(&service, &task).await;
+    assert_eq!(outcome.state, TaskState::Cancelled);
+    assert_eq!(outcome.error.unwrap().code, "cancelled");
+    assert!(!path.exists());
+    let events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == "finished")
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|event| {
+        event
+            .progress
+            .as_ref()
+            .is_some_and(|progress| progress.stage == "serial_log" && progress.completed > 0)
+    }));
+    assert_eq!(state.lock().unwrap().log_reads, 1);
+    assert_eq!(state.lock().unwrap().active_connections, 0);
+}
+
+#[tokio::test]
+async fn malformed_serial_log_record_fails_without_writing_untrusted_payload() {
+    let (directory, service, state) = fixture();
+    state.lock().unwrap().extra_capabilities[0] = 0x20;
+    for (index, record) in [
+        b"BAD!\x08\0\0\0".to_vec(),
+        b"DEBU\x07\0\0\0".to_vec(),
+        b"DEBU\xff\xff\xff\xff".to_vec(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        state.lock().unwrap().serial_log = record;
+        let path = directory.path().join(format!("malformed-{index}.log"));
+        let error = service
+            .run(OperationRequest::ExportSerialLog {
+                device_id: BOARD.into(),
+                path: path.clone(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_input");
+        assert!(!path.exists());
+    }
+    assert_eq!(state.lock().unwrap().log_reads, 3);
+}
+
+#[tokio::test]
+async fn a_valid_empty_serial_log_creates_an_empty_output_file() {
+    let (directory, service, state) = fixture();
+    {
+        let mut mock = state.lock().unwrap();
+        mock.extra_capabilities[0] = 0x20;
+        mock.serial_log = device_log_record(&[]);
+    }
+    let path = directory.path().join("valid-empty.log");
+    let result = service
+        .run(OperationRequest::ExportSerialLog {
+            device_id: BOARD.into(),
+            path: path.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(result["bytes_exported"], 0);
+    assert!(tokio::fs::read(path).await.unwrap().is_empty());
+    assert_eq!(state.lock().unwrap().log_reads, 1);
+}
+
+#[tokio::test]
+async fn serial_log_never_overwrites_a_destination_created_during_usb_read() {
+    let (directory, service, state) = fixture();
+    let gate = Gate::new();
+    {
+        let mut mock = state.lock().unwrap();
+        mock.extra_capabilities[0] = 0x20;
+        mock.serial_log = device_log_record(b"new log must not replace another file");
+        mock.log_gate = Some(gate.clone());
+    }
+    let path = directory.path().join("created-during-read.log");
+    let task = service
+        .start(OperationRequest::ExportSerialLog {
+            device_id: BOARD.into(),
+            path: path.clone(),
+        })
+        .await
+        .unwrap();
+    gate.wait_until_entered().await;
+    assert!(!path.exists());
+    tokio::fs::write(&path, b"precious concurrent output")
+        .await
+        .unwrap();
+    gate.resume();
+    let outcome = finish(&service, &task).await;
+    assert_eq!(outcome.state, TaskState::Failed);
+    assert_eq!(
+        tokio::fs::read(path).await.unwrap(),
+        b"precious concurrent output"
+    );
+    assert_eq!(state.lock().unwrap().log_reads, 1);
+    assert_eq!(state.lock().unwrap().active_connections, 0);
+}
+
+#[tokio::test]
+async fn maskrom_maintenance_plans_never_probe_flash_or_request_loader() {
+    let (directory, service, state) = fixture();
+    {
+        let mut mock = state.lock().unwrap();
+        mock.mode = "maskrom".into();
+        mock.flash_unavailable = true;
+        mock.extra_capabilities = [0xa0, 0x10, 0, 0, 0, 0, 0, 0];
+        mock.secure_enabled = true;
+        mock.serial_log = device_log_record(b"log available before RAM Loader");
+    }
+    let path = directory.path().join("maskrom-plan.log");
+    let requests = [
+        OperationRequest::Query {
+            device_id: BOARD.into(),
+            query: DeviceQuery::SecureMode,
+        },
+        OperationRequest::ClearSerial {
+            device_id: BOARD.into(),
+        },
+        OperationRequest::ExportSerialLog {
+            device_id: BOARD.into(),
+            path: path.clone(),
+        },
+        OperationRequest::SwitchUsb3 {
+            device_id: BOARD.into(),
+        },
+    ];
+    let mut plans = Vec::new();
+    for request in requests {
+        let plan = service.prepare(request).await.unwrap();
+        assert!(!plan.needs_loader);
+        assert_eq!(plan.summary["ready"], true);
+        plans.push(plan);
+    }
+    {
+        let mock = state.lock().unwrap();
+        assert_eq!(mock.flash_probes, 0);
+        assert_eq!(mock.secure_queries, 0);
+        assert_eq!(mock.log_reads, 0);
+        assert!(mock.vendor_writes.is_empty() && mock.usb3_tags.is_empty());
+    }
+    for (index, plan) in plans.into_iter().enumerate() {
+        let task = service.start_plan(&plan.plan_id, None).await.unwrap();
+        let outcome = finish(&service, &task).await;
+        assert_eq!(
+            outcome.state,
+            TaskState::Completed,
+            "{index}: {:?}",
+            outcome.error
+        );
+        if index == 0 {
+            assert_eq!(outcome.result.unwrap()["secure_mode"], true);
+        }
+    }
+    assert_eq!(
+        tokio::fs::read(path).await.unwrap(),
+        b"log available before RAM Loader"
+    );
+    let mock = state.lock().unwrap();
+    assert_eq!(mock.flash_probes, 0);
+    assert_eq!(mock.secure_queries, 1);
+    assert_eq!(mock.resets, 0);
     assert_eq!(mock.active_connections, 0);
 }

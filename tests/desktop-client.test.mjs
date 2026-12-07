@@ -1,7 +1,6 @@
 import "../scripts/register-typescript.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { effect, stop } from "vue";
 const { createDesktopClient } = await import("../apps/desktop/src/client.ts");
 
 function fixture() {
@@ -58,79 +57,72 @@ test("native error objects become readable errors with their original code", asy
   });
 });
 
-function toolFixture(initial) {
-  let info = initial;
-  let error;
+test("tool metadata contains the application version without probing vendor binaries or USB", async () => {
   const client = createDesktopClient({
     async invoke(command) {
       assert.equal(command, "get_tool_info");
-      if (error) throw error;
-      return info;
+      return { version: "RKDevTool test · Rust / RockUSB" };
     },
     async listen() {
-      throw new Error("Tool discovery must not subscribe to USB events");
+      throw new Error("Version metadata must not subscribe to USB events");
     },
   });
-  return {
-    client,
-    change(next) {
-      info = next;
-    },
-    fail(next) {
-      error = next;
-    },
-  };
-}
-
-const nativeToolInfo = {
-  version: "RKDevTool test",
-  platform_dir: "linux_arm64",
-  tool_path: "/resources/bin/linux_arm64/upgrade_tool",
-};
-
-test("compatibility commands remain disabled until the native tool is confirmed available", async () => {
-  const f = toolFixture({ ...nativeToolInfo, legacy_available: true });
-  assert.equal(f.client.capabilities.legacyTools, false);
-  const info = await f.client.getToolInfo();
-  assert.equal(info.legacy_available, true);
-  assert.equal(f.client.capabilities.legacyTools, true);
+  assert.deepEqual(await client.getToolInfo(), { version: "RKDevTool test · Rust / RockUSB" });
+  assert.equal("legacyTools" in client.capabilities, false);
 });
 
-test("missing tools or an omitted availability field disable compatibility commands", async () => {
-  const f = toolFixture({ ...nativeToolInfo, legacy_available: true });
-  await f.client.getToolInfo();
-  for (const info of [{ ...nativeToolInfo, legacy_available: false }, nativeToolInfo]) {
-    f.change(info);
-    await f.client.getToolInfo();
-    assert.equal(f.client.capabilities.legacyTools, false);
+const migratedActions = [
+  ["clear-serial", {}, { operation: "clear_serial" }],
+  ["detect-secure-mode", {}, { operation: "query", query: "secure_mode" }],
+  [
+    "export-serial-log",
+    { output_path: "/tmp/serial.log" },
+    { operation: "export_serial_log", path: "/tmp/serial.log" },
+  ],
+  ["switch-usb3", {}, { operation: "switch_usb3" }],
+];
+
+test("all migrated advanced actions bind the observed target through the native task service", async () => {
+  for (const [action, params, request] of migratedActions) {
+    const f = fixture();
+    await f.client.listDevices();
+    await f.client.runAction(action, params);
+    assert.deepEqual(
+      f.calls.filter((call) => call.command === "native_run"),
+      [
+        {
+          command: "native_run",
+          args: { request: { ...request, device_id: "a" } },
+        },
+      ],
+    );
+    assert.equal(
+      f.calls.some((call) => call.command === "run_legacy"),
+      false,
+    );
   }
 });
 
-test("failed tool discovery never leaves compatibility commands enabled", async () => {
-  for (const wasAvailable of [false, true]) {
-    const f = toolFixture({ ...nativeToolInfo, legacy_available: true });
-    if (wasAvailable) await f.client.getToolInfo();
-    f.fail({ code: "io", message: "Tool metadata is unavailable" });
-    await assert.rejects(f.client.getToolInfo(), {
-      code: "io",
-      message: "Tool metadata is unavailable",
-    });
-    assert.equal(f.client.capabilities.legacyTools, false);
+test("migrated advanced actions refuse an unseen changed device selection", async () => {
+  for (const [action, params] of migratedActions) {
+    const f = fixture();
+    await f.client.listDevices();
+    f.change({ revision: 2, selected_device_id: "b", devices: [], busy: false });
+    await assert.rejects(f.client.runAction(action, params), { code: "target_changed" });
+    assert.equal(
+      f.calls.some((call) => call.command === "native_run"),
+      false,
+    );
   }
 });
 
-test("views holding the capability object react when tool availability changes", async () => {
-  const f = toolFixture({ ...nativeToolInfo, legacy_available: true });
-  const capabilities = f.client.capabilities;
-  const enabled = [];
-  const render = effect(() => enabled.push(capabilities.legacyTools));
-  try {
-    await f.client.getToolInfo();
-    f.change({ ...nativeToolInfo, legacy_available: false });
-    await f.client.getToolInfo();
-    assert.equal(f.client.capabilities, capabilities);
-    assert.deepEqual(enabled, [false, true, false]);
-  } finally {
-    stop(render);
+test("serial log export rejects missing output paths before accessing USB", async () => {
+  for (const output_path of [undefined, "", "   "]) {
+    const f = fixture();
+    await assert.rejects(
+      f.client.runAction("export-serial-log", { output_path }),
+      /Output path is required/,
+    );
+    assert.deepEqual(f.calls, []);
   }
 });

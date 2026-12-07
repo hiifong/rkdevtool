@@ -32,6 +32,19 @@ struct MockDevice {
     storage: StorageIndex,
     data: Vec<u8>,
     writes: Vec<(u32, usize)>,
+    vendor_writes: Vec<(u32, Vec<u8>)>,
+    maskrom: bool,
+    capabilities: [u8; 8],
+    secure: bool,
+    secure_queries: usize,
+    serial_log: Vec<u8>,
+    log_reads: usize,
+    usb3_speed: Option<bool>,
+    usb3_connected: bool,
+    usb3_tags: Vec<[u8; 8]>,
+    cancel_on_capability: Option<CancellationToken>,
+    cancel_on_secure: Option<CancellationToken>,
+    cancel_on_log: Option<CancellationToken>,
     raw_pages: BTreeMap<u32, Vec<u8>>,
     raw_writes: Vec<(u32, usize)>,
     erased_blocks: Vec<u32>,
@@ -57,6 +70,19 @@ impl MockDevice {
             storage: StorageIndex::Emmc,
             data: vec![0; 16384 * 512],
             writes: Vec::new(),
+            vendor_writes: Vec::new(),
+            maskrom: false,
+            capabilities: [1, 1, 0, 0, 0, 0, 0, 0],
+            secure: false,
+            secure_queries: 0,
+            serial_log: Vec::new(),
+            log_reads: 0,
+            usb3_speed: None,
+            usb3_connected: true,
+            usb3_tags: Vec::new(),
+            cancel_on_capability: None,
+            cancel_on_secure: None,
+            cancel_on_log: None,
             raw_pages: BTreeMap::new(),
             raw_writes: Vec::new(),
             erased_blocks: Vec::new(),
@@ -76,6 +102,8 @@ impl MockDevice {
     }
     fn mutations(&self) -> usize {
         self.writes.len()
+            + self.vendor_writes.len()
+            + self.usb3_tags.len()
             + self.raw_writes.len()
             + self.erased_blocks.len()
             + self.controls.len()
@@ -98,6 +126,12 @@ impl MockDevice {
 
 #[async_trait::async_trait]
 impl DeviceIo for MockDevice {
+    async fn is_maskrom(&mut self) -> Result<bool> {
+        Ok(self.maskrom)
+    }
+    fn usb3_ready(&self) -> Option<bool> {
+        self.usb3_speed
+    }
     async fn test_unit_ready(&mut self) -> Result<()> {
         Ok(())
     }
@@ -115,7 +149,31 @@ impl DeviceIo for MockDevice {
         Ok(FlashInfo::from_bytes(raw))
     }
     async fn capability(&mut self) -> Result<Capability> {
-        Ok(Capability::from_bytes([1, 1, 0, 0, 0, 0, 0, 0]))
+        if let Some(token) = &self.cancel_on_capability {
+            token.cancel();
+        }
+        Ok(Capability::from_bytes(self.capabilities))
+    }
+    async fn read_secure_mode(&mut self) -> Result<bool> {
+        self.secure_queries += 1;
+        if let Some(token) = &self.cancel_on_secure {
+            token.cancel();
+        }
+        Ok(self.secure)
+    }
+    async fn read_com_log(&mut self, data: &mut [u8]) -> Result<()> {
+        self.log_reads += 1;
+        assert_eq!(data.len(), 65536);
+        data.fill(0);
+        data[..self.serial_log.len()].copy_from_slice(&self.serial_log);
+        if let Some(token) = &self.cancel_on_log {
+            token.cancel();
+        }
+        Ok(())
+    }
+    async fn switch_usb3(&mut self, tag: [u8; 8]) -> Result<bool> {
+        self.usb3_tags.push(tag);
+        Ok(self.usb3_connected)
     }
     async fn storage(&mut self) -> Result<StorageIndex> {
         Ok(self.storage)
@@ -141,6 +199,17 @@ impl DeviceIo for MockDevice {
         } as u32)
     }
     async fn write_lba(&mut self, start: u32, data: &[u8]) -> Result<u32> {
+        if start == 0xfff0_0001 {
+            self.vendor_writes.push((start, data.to_vec()));
+            if let Some(token) = &self.cancel_on_write {
+                token.cancel();
+            }
+            return Ok(if self.short_write {
+                data.len() - 1
+            } else {
+                data.len()
+            } as u32);
+        }
         let offset = start as usize * 512;
         self.data
             .get_mut(offset..offset + data.len())
@@ -1012,10 +1081,12 @@ fn failed_persistence_table_or_partition_stages_never_report_completion_or_reboo
                 .events
                 .iter()
                 .any(|event| event.stage == stage && event.completed == 0));
-            assert!(!trace.events.iter().any(|event| event.stage == stage
-                && event
-                    .total
-                    .is_some_and(|total| total > 0 && event.completed == total)));
+            assert!(!trace.events.iter().any(|event| {
+                event.stage == stage
+                    && event
+                        .total
+                        .is_some_and(|total| total > 0 && event.completed == total)
+            }));
             assert!(!trace
                 .events
                 .iter()
@@ -1963,5 +2034,355 @@ fn export_short_read_fails_without_emitting_partial_data_as_complete() {
         let mut sink = BufferSink(Vec::new());
         assert!(session.export(&mut sink, 0, Some(1)).await.is_err());
         assert!(sink.0.is_empty());
+    });
+}
+
+#[test]
+fn secure_mode_requires_maskrom_and_capability_before_querying_status() {
+    block_on(async {
+        for (maskrom, capability) in [(false, 0x80), (true, 0), (true, 0x40)] {
+            let mut device = MockDevice::new();
+            device.maskrom = maskrom;
+            device.capabilities[0] = capability;
+            let mut session = DeviceSession::new("selected-board", device);
+            assert_eq!(
+                session.secure_mode().await.unwrap_err().code,
+                ErrorCode::Unsupported
+            );
+            assert_eq!(session.device_mut().secure_queries, 0);
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+        for enabled in [false, true] {
+            let mut device = MockDevice::new();
+            device.maskrom = true;
+            device.capabilities[0] = 0x80;
+            device.secure = enabled;
+            let mut session = DeviceSession::new("selected-board", device);
+            assert_eq!(session.secure_mode().await.unwrap(), enabled);
+            assert_eq!(session.device_mut().secure_queries, 1);
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+    });
+}
+
+#[test]
+fn clear_serial_writes_only_the_vendor_item_and_rejects_short_writes() {
+    block_on(async {
+        for short in [false, true] {
+            let mut device = MockDevice::new();
+            device.short_write = short;
+            device.data.fill(0xa5);
+            let mut session = DeviceSession::new("selected-board", device);
+            let result = session.clear_serial().await;
+            if short {
+                assert_eq!(result.unwrap_err().code, ErrorCode::Transport);
+            } else {
+                result.unwrap();
+            }
+            let device = session.device_mut();
+            assert_eq!(device.vendor_writes.len(), 1);
+            let (lba, payload) = &device.vendor_writes[0];
+            assert_eq!(*lba, 0xfff0_0001);
+            assert_eq!(payload.len(), 512);
+            assert_eq!(&payload[..4], &[1, 0, 0, 0]);
+            assert!(payload[4..].iter().all(|byte| *byte == 0));
+            assert!(device.data.iter().all(|byte| *byte == 0xa5));
+            assert!(device.writes.is_empty() && device.controls.is_empty());
+            assert_eq!(device.data.len(), 16384 * 512);
+            assert_eq!(device.resets, 0);
+        }
+    });
+}
+
+fn serial_log_record(payload: &[u8]) -> Vec<u8> {
+    let mut record = b"DEBU".to_vec();
+    record.extend_from_slice(&(8 + payload.len() as u32).to_le_bytes());
+    record.extend_from_slice(payload);
+    record
+}
+
+#[test]
+fn serial_log_exports_only_declared_raw_payload_and_reports_progress() {
+    block_on(async {
+        for payload in [
+            Vec::new(),
+            vec![0, 0xff, b'\r', b'\n', b'A'],
+            vec![0xa5; 65528],
+        ] {
+            let mut device = MockDevice::new();
+            device.capabilities[0] = 0x20;
+            device.serial_log = serial_log_record(&payload);
+            let (mut session, trace) = traced_loader_session(device);
+            let mut sink = BufferSink(Vec::new());
+            assert_eq!(
+                session.export_serial_log(&mut sink).await.unwrap(),
+                payload.len() as u64
+            );
+            assert_eq!(sink.0, payload);
+            assert_eq!(session.device_mut().log_reads, 1);
+            assert_eq!(session.device_mut().mutations(), 0);
+            let trace = trace.lock().unwrap();
+            let finished = trace.events.last().unwrap();
+            assert_eq!(finished.stage, "serial_log");
+            assert_eq!(finished.completed, payload.len() as u64);
+            assert_eq!(finished.total, Some(payload.len() as u64));
+        }
+    });
+}
+
+#[test]
+fn malformed_serial_log_headers_never_write_to_the_sink() {
+    block_on(async {
+        for (signature, length) in [
+            (*b"FAIL", 8),
+            (*b"DEBU", 0),
+            (*b"DEBU", 7),
+            (*b"DEBU", 65537),
+            (*b"DEBU", u32::MAX),
+        ] {
+            let mut device = MockDevice::new();
+            device.capabilities[0] = 0x20;
+            device.serial_log = signature.to_vec();
+            device.serial_log.extend_from_slice(&length.to_le_bytes());
+            let mut session = DeviceSession::new("selected-board", device);
+            let mut sink = BufferSink(Vec::new());
+            assert_eq!(
+                session.export_serial_log(&mut sink).await.unwrap_err().code,
+                ErrorCode::InvalidInput
+            );
+            assert!(sink.0.is_empty());
+            assert_eq!(session.device_mut().log_reads, 1);
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+    });
+}
+
+#[test]
+fn serial_log_and_usb3_require_their_specific_capability_bits() {
+    block_on(async {
+        let mut device = MockDevice::new();
+        device.capabilities = [0x40, 0x02, 0, 0, 0, 0, 0, 0];
+        let mut session = DeviceSession::new("selected-board", device);
+        let mut sink = BufferSink(Vec::new());
+        assert_eq!(
+            session.export_serial_log(&mut sink).await.unwrap_err().code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            session.switch_usb3(*b"0123ABCD").await.unwrap_err().code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(session.device_mut().log_reads, 0);
+        assert_eq!(session.device_mut().mutations(), 0);
+        assert!(sink.0.is_empty());
+    });
+}
+
+#[test]
+fn usb3_rejects_bad_markers_and_exposes_browser_reconnection_state() {
+    block_on(async {
+        let mut device = MockDevice::new();
+        device.capabilities[1] = 0x10;
+        device.usb3_connected = false;
+        let mut session = DeviceSession::new("selected-board", device);
+        assert_eq!(
+            session.switch_usb3(*b"NOT-HEX!").await.unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        assert!(session.device_mut().usb3_tags.is_empty());
+        let result = session.switch_usb3(*b"0123ABCD").await.unwrap();
+        assert!(result.usb3_requested);
+        assert!(result.reconnect_required);
+        assert_eq!(result.usb3_ready, None);
+        assert_eq!(result.reconnect_tag.as_deref(), Some("0123ABCD"));
+        assert_eq!(session.device_mut().usb3_tags, [*b"0123ABCD"]);
+        assert_eq!(session.device_mut().resets, 0);
+        session.device_mut().usb3_speed = Some(true);
+        session.device_mut().capabilities.fill(0);
+        let already = session.switch_usb3(*b"DEADBEEF").await.unwrap();
+        assert!(!already.usb3_requested && !already.reconnect_required);
+        assert_eq!(already.usb3_ready, Some(true));
+        assert_eq!(session.device_mut().usb3_tags.len(), 1);
+    });
+}
+
+#[test]
+fn new_device_operations_stop_before_usb_when_cancelled() {
+    block_on(async {
+        let cancellation = CancellationToken::default();
+        cancellation.cancel();
+        let mut device = MockDevice::new();
+        device.maskrom = true;
+        device.capabilities = [0xa0, 0x10, 0, 0, 0, 0, 0, 0];
+        let mut session =
+            DeviceSession::new("selected-board", device).with_cancellation(cancellation);
+        let mut sink = BufferSink(Vec::new());
+        assert_eq!(
+            session.secure_mode().await.unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        assert_eq!(
+            session.clear_serial().await.unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        assert_eq!(
+            session.export_serial_log(&mut sink).await.unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        assert_eq!(
+            session.switch_usb3(*b"0123ABCD").await.unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        assert_eq!(session.device_mut().secure_queries, 0);
+        assert_eq!(session.device_mut().log_reads, 0);
+        assert_eq!(session.device_mut().mutations(), 0);
+        assert!(sink.0.is_empty());
+    });
+}
+
+#[test]
+fn cancellation_after_capability_or_log_read_prevents_followup_io() {
+    block_on(async {
+        for operation in 0..3 {
+            let cancellation = CancellationToken::default();
+            let mut device = MockDevice::new();
+            device.maskrom = true;
+            device.capabilities = [0xa0, 0x10, 0, 0, 0, 0, 0, 0];
+            device.cancel_on_capability = Some(cancellation.clone());
+            let mut session =
+                DeviceSession::new("selected-board", device).with_cancellation(cancellation);
+            let mut sink = BufferSink(Vec::new());
+            let code = match operation {
+                0 => session.secure_mode().await.unwrap_err().code,
+                1 => session.export_serial_log(&mut sink).await.unwrap_err().code,
+                2 => session.switch_usb3(*b"0123ABCD").await.unwrap_err().code,
+                _ => unreachable!(),
+            };
+            assert_eq!(code, ErrorCode::Cancelled);
+            assert_eq!(session.device_mut().secure_queries, 0);
+            assert_eq!(session.device_mut().log_reads, 0);
+            assert_eq!(session.device_mut().mutations(), 0);
+        }
+        let cancellation = CancellationToken::default();
+        let mut device = MockDevice::new();
+        device.capabilities[0] = 0x20;
+        device.serial_log = serial_log_record(b"not exported after cancellation");
+        device.cancel_on_log = Some(cancellation.clone());
+        let mut session =
+            DeviceSession::new("selected-board", device).with_cancellation(cancellation);
+        let mut sink = BufferSink(Vec::new());
+        assert_eq!(
+            session.export_serial_log(&mut sink).await.unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        assert!(sink.0.is_empty());
+    });
+}
+
+#[test]
+fn cancellation_during_secure_mode_read_does_not_emit_success() {
+    block_on(async {
+        let cancellation = CancellationToken::default();
+        let mut device = MockDevice::new();
+        device.maskrom = true;
+        device.capabilities[0] = 0x80;
+        device.cancel_on_secure = Some(cancellation.clone());
+        let (session, trace) = traced_loader_session(device);
+        let mut session = session.with_cancellation(cancellation);
+        assert_eq!(
+            session.secure_mode().await.unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        assert_eq!(session.device_mut().secure_queries, 1);
+        assert_eq!(session.device_mut().mutations(), 0);
+        assert!(!trace
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .any(|event| event.stage == "secure_mode" && event.completed > 0));
+    });
+}
+
+#[test]
+fn cancellation_during_atomic_serial_clear_does_not_emit_success_or_retry_write() {
+    block_on(async {
+        let cancellation = CancellationToken::default();
+        let mut device = MockDevice::new();
+        device.cancel_on_write = Some(cancellation.clone());
+        let (session, trace) = traced_loader_session(device);
+        let mut session = session.with_cancellation(cancellation);
+        assert_eq!(
+            session.clear_serial().await.unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        assert_eq!(session.device_mut().vendor_writes.len(), 1);
+        assert_eq!(session.device_mut().resets, 0);
+        assert!(!trace
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .any(|event| event.stage == "clear_serial" && event.completed > 0));
+    });
+}
+
+#[test]
+fn cancellation_from_initial_progress_stops_maintenance_before_its_command() {
+    block_on(async {
+        for operation in 0..3 {
+            let cancellation = CancellationToken::default();
+            let progress_cancellation = cancellation.clone();
+            let mut device = MockDevice::new();
+            device.capabilities = [0x20, 0x10, 0, 0, 0, 0, 0, 0];
+            let mut session = DeviceSession::new("selected-board", device)
+                .with_cancellation(cancellation)
+                .with_events(move |_: OperationEvent| progress_cancellation.cancel());
+            let error = match operation {
+                0 => session.clear_serial().await.unwrap_err(),
+                1 => session
+                    .export_serial_log(&mut BufferSink(Vec::new()))
+                    .await
+                    .unwrap_err(),
+                _ => session.switch_usb3(*b"0123ABCD").await.unwrap_err(),
+            };
+            assert_eq!(error.code, ErrorCode::Cancelled);
+            assert_eq!(session.device_mut().mutations(), 0);
+            assert_eq!(session.device_mut().log_reads, 0);
+        }
+    });
+}
+
+#[test]
+fn cancellation_during_log_file_write_never_reports_export_completion() {
+    struct CancellingSink(CancellationToken);
+    #[async_trait::async_trait]
+    impl ByteSink for CancellingSink {
+        async fn write(&mut self, _: &[u8]) -> Result<()> {
+            self.0.cancel();
+            Ok(())
+        }
+    }
+    block_on(async {
+        let cancellation = CancellationToken::default();
+        let mut device = MockDevice::new();
+        device.capabilities[0] = 0x20;
+        device.serial_log = serial_log_record(b"log bytes");
+        let (session, trace) = traced_loader_session(device);
+        let mut session = session.with_cancellation(cancellation.clone());
+        assert_eq!(
+            session
+                .export_serial_log(&mut CancellingSink(cancellation))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Cancelled,
+        );
+        assert!(!trace
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .any(|event| event.stage == "serial_log" && event.total.is_some()));
     });
 }

@@ -342,12 +342,12 @@ impl McpServer {
                     CallToolResult::structured(json!({"devices": devices})).into()
                 })
             }
-            "get_device_info" | "read_partitions" => {
+            "get_device_info" | "read_partitions" | "detect_secure_mode" => {
                 let a: DeviceArgs = parse(arguments)?;
-                let query = if name == "read_partitions" {
-                    DeviceQuery::Partitions
-                } else {
-                    DeviceQuery::Info
+                let query = match name {
+                    "read_partitions" => DeviceQuery::Partitions,
+                    "detect_secure_mode" => DeviceQuery::SecureMode,
+                    _ => DeviceQuery::Info,
                 };
                 self.execute(
                     OperationRequest::Query {
@@ -470,6 +470,39 @@ impl McpServer {
                                 path: a.path,
                                 start: a.start,
                                 count: a.count,
+                            },
+                            a.confirmed,
+                            a.background,
+                            context,
+                        )
+                        .await
+                    }
+                }
+            }
+            "clear_serial" | "switch_usb3" => {
+                let a: MaintenanceArgs = parse(arguments)?;
+                let request = if name == "clear_serial" {
+                    OperationRequest::ClearSerial {
+                        device_id: a.device_id,
+                    }
+                } else {
+                    OperationRequest::SwitchUsb3 {
+                        device_id: a.device_id,
+                    }
+                };
+                self.execute(request, a.confirmed, a.background, context)
+                    .await
+            }
+            "export_serial_log" => {
+                let a: SerialLogArgs = parse(arguments)?;
+                // Reading the device log still creates a host file.
+                match self.policy.mutation(a.confirmed) {
+                    Err(error) => Err(error),
+                    Ok(()) => {
+                        self.execute(
+                            OperationRequest::ExportSerialLog {
+                                device_id: a.device_id,
+                                path: a.path,
                             },
                             a.confirmed,
                             a.background,
@@ -813,6 +846,26 @@ struct ControlArgs {
 }
 #[derive(Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct MaintenanceArgs {
+    device_id: String,
+    #[serde(default)]
+    confirmed: bool,
+    #[serde(default)]
+    background: bool,
+}
+#[derive(Deserialize, rmcp::schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SerialLogArgs {
+    device_id: String,
+    /// New file on the MCP server host; existing files are not overwritten.
+    path: PathBuf,
+    #[serde(default)]
+    confirmed: bool,
+    #[serde(default)]
+    background: bool,
+}
+#[derive(Deserialize, rmcp::schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SwitchStorageArgs {
     device_id: String,
     storage: String,
@@ -866,6 +919,7 @@ fn tools() -> Vec<Tool> {
         tool::<Empty>("list_devices", "List RockUSB devices on the server host within the configured device scope.", true),
         tool::<DeviceArgs>("get_device_info", "Read chip, flash, storage and capability information for an exact device ID.", true),
         tool::<DeviceArgs>("read_partitions", "Read GPT or Rockchip parameter partitions without writing the device.", true),
+        tool::<DeviceArgs>("detect_secure_mode", "Read secure boot mode on a supported Maskrom device without changing eFuses.", true),
         tool::<InspectArgs>("inspect_firmware", "Inspect a server-local firmware file without opening USB. Supports progress notifications.", true),
         tool::<PrepareArgs>("prepare_flash", "Read-only preflight of a firmware package or image. Returns a content-bound plan. Maskrom may return needs_loader; no Loader is downloaded by preflight.", true),
         tool::<ExecuteArgs>("flash_image", "Execute a prepared plan within authorized scope. Requires --allow-write and confirmed=true. Use a stable idempotency_key and query the original task after any timeout.", false),
@@ -873,6 +927,9 @@ fn tools() -> Vec<Tool> {
         tool::<SwitchStorageArgs>("switch_storage", "Select storage explicitly before preparing an operation for another medium. Requires write policy and confirmation.", false),
         tool::<EraseArgs>("erase_device", "Erase exactly one named partition, sector range, or the whole device. Explicit confirmation is required.", false),
         tool::<ExportArgs>("export_image", "Export sectors to a server-local file. Does not change the device but writes the destination file; confirmation is required.", false),
+        tool::<MaintenanceArgs>("clear_serial", "Clear the selected device's stored serial number. Requires write policy and confirmation. Does not erase partitions or reboot.", false),
+        tool::<SerialLogArgs>("export_serial_log", "Export the selected device's serial console log to a new server-local file. Writes the destination file; write policy and confirmation are required.", false),
+        tool::<MaintenanceArgs>("switch_usb3", "Request USB3 operation on a supported RockUSB device. The USB identity may disconnect; requires write policy and confirmation.", false),
         tool::<ControlArgs>("reboot_device", "Reboot the selected device after its operation has completed.", false),
         tool::<ControlArgs>("enter_maskrom", "Explicitly reboot the selected device into Maskrom mode.", false),
         tool::<TaskArgs>("get_operation", "Get a retained native operation's state, progress, result and error; does not resubmit it.", true),
@@ -904,12 +961,13 @@ mod tests {
     #[test]
     fn tool_schemas_describe_read_only_and_mutating_capabilities() {
         let tools = tools();
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 19);
         for name in [
             "list_devices",
             "inspect_firmware",
             "prepare_flash",
             "watch_operation",
+            "detect_secure_mode",
         ] {
             assert_eq!(
                 tools
@@ -928,6 +986,9 @@ mod tests {
             "erase_device",
             "download_loader",
             "reboot_device",
+            "clear_serial",
+            "export_serial_log",
+            "switch_usb3",
         ] {
             assert_eq!(
                 tools

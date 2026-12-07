@@ -137,15 +137,15 @@ session holds at most 128 plans and releases them when it is closed.
 
 ## Available capabilities
 
-| Capability                                                     | Browser behavior                                                         |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Firmware inspection and upgrade                                | Shared Rust parser and validated flash engine                            |
-| Loader and partition images                                    | WebUSB with complete batch preflight                                     |
-| GPT/parameter partitions, device queries, storage, erase/reset | Shared core and protocol operations                                      |
-| Image export                                                   | Chunked File System Access writes when `showSaveFilePicker` is available |
-| Directory extraction                                           | Disabled; use the desktop application or CLI                             |
-| Official-tool compatibility commands                           | Disabled                                                                 |
-| Desktop app updater                                            | Disabled                                                                 |
+| Capability                                                            | Browser behavior                                                          |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Firmware inspection and upgrade                                       | Shared Rust parser and validated flash engine                             |
+| Loader and partition images                                           | WebUSB with complete batch preflight                                      |
+| GPT/parameter partitions, device queries, storage, erase/reset        | Shared core and protocol operations                                       |
+| Image export                                                          | Chunked File System Access writes when `showSaveFilePicker` is available  |
+| Directory extraction                                                  | Disabled; use the desktop application or CLI                              |
+| Serial clearing, secure-mode query, Loader log export and USB3 switch | Rust / WebUSB, subject to device capabilities and export-file permissions |
+| Desktop app updater                                                   | Disabled                                                                  |
 
 The web app never collects an entire exported image into one in-memory Blob.
 File export closes the writable only after the read succeeds and aborts it on

@@ -84,9 +84,9 @@ The wrapper compiles the CLI for the same Rust target and passes
 `aarch64-apple-darwin` and `x86_64-apple-darwin` Rust targets and combines them with
 `lipo`. Ordinary desktop development and Cargo checks do not need a prebuilt CLI.
 Linux ARM64 builds automatically select `tauri.linux-arm64.conf.json`, include
-the ARM64 CLI, and produce `.deb` and `.AppImage` packages. The repository has
-no ARM64 `upgrade_tool`, so these bundles omit incompatible vendor binaries;
-the Rust flashing engine and CLI/MCP do not depend on them.
+the ARM64 CLI, and produce `.deb` and `.AppImage` packages. All architectures use
+the same Rust RockUSB implementation; official `upgrade_tool` binaries are not
+required or bundled.
 
 ## Target selection and progress
 
@@ -122,34 +122,49 @@ operation outcome at a safe transfer boundary.
 
 ## Commands
 
-| Command            | Short alias | Purpose                        |
-| ------------------ | ----------- | ------------------------------ |
-| `list-devices`     | `ld`        | List connected devices         |
-| `info`             | `i`         | Read device information        |
-| `partition-list`   | `ppt`       | Read GPT/parameter partitions  |
-| `chip-info`        | `rci`       | Read chip information          |
-| `flash-id`         | `rid`       | Read flash ID                  |
-| `flash-info`       | `rfi`       | Read flash geometry            |
-| `capability`       | `rcb`       | Read protocol capabilities     |
-| `test-device`      | `td`        | Test readiness                 |
-| `storage`          | `st`        | Read selected storage          |
-| `switch-storage`   | `ss`        | Select storage                 |
-| `download-boot`    | `db`        | Start RAM Loader               |
-| `write-image`      | `wl`        | Write one image                |
-| `upgrade`          | `uf`        | Upgrade an RKFW/RKAF package   |
-| `download-image`   | `di`        | Write configured image rows    |
-| `erase-sectors`    | `el`        | Erase an explicit sector range |
-| `erase-flash`      | `ef`        | Erase whole storage            |
-| `erase`            | `e`         | Erase a named partition        |
-| `export-image`     | `rl`        | Export device data             |
-| `reboot`           | `rd`        | Reset the board                |
-| `maskrom`          | `mr`        | Enter Maskrom                  |
-| `firmware-info`    | `fi`        | Inspect a local package        |
-| `extract-firmware` | `xf`        | Extract a local package        |
+| Command             | Short alias | Purpose                        |
+| ------------------- | ----------- | ------------------------------ |
+| `list-devices`      | `ld`        | List connected devices         |
+| `info`              | `i`         | Read device information        |
+| `partition-list`    | `ppt`       | Read GPT/parameter partitions  |
+| `chip-info`         | `rci`       | Read chip information          |
+| `flash-id`          | `rid`       | Read flash ID                  |
+| `flash-info`        | `rfi`       | Read flash geometry            |
+| `capability`        | `rcb`       | Read protocol capabilities     |
+| `secure-mode`       | `rsm`       | Detect secure mode in Maskrom  |
+| `clear-serial`      | `cs`        | Clear the stored serial number |
+| `export-serial-log` | `rcl`       | Export the Loader's serial log |
+| `switch-usb3`       | `su3`       | Request USB3 re-enumeration    |
+| `test-device`       | `td`        | Test readiness                 |
+| `storage`           | `st`        | Read selected storage          |
+| `switch-storage`    | `ss`        | Select storage                 |
+| `download-boot`     | `db`        | Start RAM Loader               |
+| `write-image`       | `wl`        | Write one image                |
+| `upgrade`           | `uf`        | Upgrade an RKFW/RKAF package   |
+| `download-image`    | `di`        | Write configured image rows    |
+| `erase-sectors`     | `el`        | Erase an explicit sector range |
+| `erase-flash`       | `ef`        | Erase whole storage            |
+| `erase`             | `e`         | Erase a named partition        |
+| `export-image`      | `rl`        | Export device data             |
+| `reboot`            | `rd`        | Reset the board                |
+| `maskrom`           | `mr`        | Enter Maskrom                  |
+| `firmware-info`     | `fi`        | Inspect a local package        |
+| `extract-firmware`  | `xf`        | Extract a local package        |
 
 Erase commands require `--yes`, except during `--dry-run`. Sector arguments use
 512-byte sectors and accept decimal or an explicit `0x` hexadecimal prefix.
 `write-image` requires exactly one of `--partition NAME` or `--address SECTOR`.
+`clear-serial` requires `--yes`. Secure-mode detection requires Maskrom; serial
+clearing and log export require a compatible Loader. USB3 switching needs ROM
+or Loader support and a compatible USB3 cable and port. The native adapter
+follows the exact generated marker and original VID/PID/mode, keeps the old
+device lock, acquires the new identity's lock, and confirms SuperSpeed before
+reporting success. Rediscover devices afterwards because the opaque ID can
+change with USB topology.
+The USB3 reconnect wait has a 30-second deadline. Native USB3 requests on macOS
+and Linux also have a separate 30-second command deadline. The official Windows
+driver uses synchronous I/O; cancellation is acknowledged after the current
+driver call returns, then at the next operation boundary.
 
 ```sh
 rkdevtool-cli --device DEVICE_ID wl boot.img --partition boot --verify
@@ -158,6 +173,19 @@ rkdevtool-cli --device DEVICE_ID e --partition userdata --yes
 rkdevtool-cli fi update.img --json
 rkdevtool-cli xf update.img ./unpacked
 ```
+
+```sh
+rkdevtool-cli --device DEVICE_ID rsm --json
+rkdevtool-cli --device DEVICE_ID rcl ./serial-console.log --progress=jsonl
+rkdevtool-cli --device DEVICE_ID cs --yes
+rkdevtool-cli --device DEVICE_ID su3 --json
+```
+
+Secure-mode detection reads the status without programming eFuses. Serial
+clearing changes the vendor serial item without erasing partitions or rebooting.
+Serial-log export preserves the device's log bytes in a new local file; existing
+files are not overwritten. Unsupported capabilities return an error without
+falling back to an external program.
 
 Download configuration mirrors the desktop form. Row addresses are hexadecimal,
 matching the desktop address fields, and empty storage inherits the Loader row's

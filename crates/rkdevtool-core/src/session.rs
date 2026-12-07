@@ -134,6 +134,153 @@ impl<D: DeviceIo> DeviceSession<D> {
         Ok(())
     }
 
+    pub async fn secure_mode(&mut self) -> Result<bool> {
+        self.check_cancelled()?;
+        if !self.device.is_maskrom().await? {
+            return Err(Error::new(
+                ErrorCode::Unsupported,
+                "Secure mode can only be queried in Maskrom mode",
+            ));
+        }
+        if !self.device.capability().await?.read_secure_mode() {
+            return Err(Error::new(
+                ErrorCode::Unsupported,
+                "This device does not support querying secure mode",
+            ));
+        }
+        self.check_cancelled()?;
+        let secure = self.device.read_secure_mode().await?;
+        self.check_cancelled()?;
+        self.event(
+            "secure_mode",
+            None,
+            1,
+            Some(1),
+            format!("Secure mode: {secure}"),
+        );
+        Ok(secure)
+    }
+
+    pub async fn clear_serial(&mut self) -> Result<()> {
+        self.check_cancelled()?;
+        // Official SN command uses a vendor item at a pseudo-LBA, outside the
+        // flash geometry. Item 1, zero serial length, all other bytes reserved.
+        let mut payload = [0; SECTOR];
+        payload[..2].copy_from_slice(&1u16.to_le_bytes());
+        self.event(
+            "clear_serial",
+            None,
+            0,
+            Some(SECTOR as u64),
+            "Clearing device serial number",
+        );
+        self.check_cancelled()?;
+        let written = self.device.write_lba(0xfff0_0001, &payload).await?;
+        if written != SECTOR as u32 {
+            return Err(Error::transport("Incomplete serial number write"));
+        }
+        self.check_cancelled()?;
+        self.event(
+            "clear_serial",
+            None,
+            SECTOR as u64,
+            Some(SECTOR as u64),
+            "Device serial number cleared",
+        );
+        Ok(())
+    }
+
+    pub async fn export_serial_log(&mut self, sink: &mut impl ByteSink) -> Result<u64> {
+        self.check_cancelled()?;
+        if !self.device.capability().await?.read_com_log() {
+            return Err(Error::new(
+                ErrorCode::Unsupported,
+                "This device does not support reading the serial log",
+            ));
+        }
+        self.check_cancelled()?;
+        self.event("serial_log", None, 0, None, "Reading device serial log");
+        self.check_cancelled()?;
+        let mut data = vec![0; 65536];
+        self.device.read_com_log(&mut data).await?;
+        if &data[..4] != b"DEBU" {
+            return Err(Error::invalid("Invalid serial log signature"));
+        }
+        let length = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+        if !(8..=data.len()).contains(&length) {
+            return Err(Error::invalid(
+                "Serial log length is outside the received buffer",
+            ));
+        }
+        self.check_cancelled()?;
+        let bytes = (length - 8) as u64;
+        sink.write(&data[8..length]).await?;
+        self.check_cancelled()?;
+        self.event(
+            "serial_log",
+            None,
+            bytes,
+            Some(bytes),
+            "Serial log exported",
+        );
+        Ok(bytes)
+    }
+
+    pub async fn switch_usb3(&mut self, tag: [u8; 8]) -> Result<Usb3SwitchResult> {
+        self.check_cancelled()?;
+        if !tag.iter().all(u8::is_ascii_hexdigit) {
+            return Err(Error::invalid(
+                "USB3 reconnect marker must contain eight ASCII hexadecimal characters",
+            ));
+        }
+        if self.device.usb3_ready() == Some(true) {
+            return Ok(Usb3SwitchResult {
+                usb3_requested: false,
+                usb3_ready: Some(true),
+                reconnect_required: false,
+                reconnect_tag: None,
+            });
+        }
+        if !self.device.capability().await?.switch_usb3() {
+            return Err(Error::new(
+                ErrorCode::Unsupported,
+                "This device does not support switching to USB3",
+            ));
+        }
+        self.check_cancelled()?;
+        self.event(
+            "switch_usb3",
+            None,
+            0,
+            None,
+            "Requesting USB3 and waiting for the selected device",
+        );
+        self.check_cancelled()?;
+        let connected = self.device.switch_usb3(tag).await?;
+        self.check_cancelled()?;
+        let ready = self.device.usb3_ready();
+        let message = if ready == Some(true) {
+            "Selected device is connected at SuperSpeed"
+        } else if connected {
+            "Selected device reconnected; the browser cannot report negotiated USB speed"
+        } else {
+            "USB3 requested; reconnect and authorize the selected device"
+        };
+        self.event(
+            "switch_usb3",
+            None,
+            u64::from(connected),
+            connected.then_some(1),
+            message,
+        );
+        Ok(Usb3SwitchResult {
+            usb3_requested: true,
+            usb3_ready: ready,
+            reconnect_required: !connected,
+            reconnect_tag: Some(String::from_utf8(tag.to_vec()).expect("validated ASCII marker")),
+        })
+    }
+
     pub async fn partitions(&mut self) -> Result<Vec<Partition>> {
         if let Ok(header) = self.read_sectors(1, 1).await {
             if header.starts_with(b"EFI PART") {

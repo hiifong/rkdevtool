@@ -4,18 +4,26 @@ The workspace separates portable firmware algorithms, application use cases,
 platform services, and user-facing adapters. The same validated flash engine is
 used by CLI, desktop, browser WASM, and MCP.
 
+All RockUSB operations, including serial clearing, Maskrom secure-mode queries,
+Loader serial-log export and USB3 switching, run through Rust. There is no
+official-tool subprocess fallback. USB3 uses a one-use serial marker for exact
+reconnection; WebUSB can reopen an already authorized matching identity but
+cannot report the negotiated link speed.
+Protocol evidence, wire layouts and reconnect rules are documented in
+[RockUSB maintenance protocol](rockusb-maintenance.md).
+
 ## Packages
 
-| Package             | Responsibility                                                                                                               |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `rkdevtool-formats` | Bounded random-access sources, RKFW/RKAF indexing, Loader/IDBlock/ECC, parameter/GPT and Android sparse formats              |
-| `rkdevtool-core`    | Device sessions, complete preflight, source/target-bound flash plans, execution, cancellation and structured events          |
-| `rkdevtool-native`  | OS USB transports, official Windows driver, files, cache, device locks, task services and isolated legacy-tool compatibility |
-| `rkdevtool-adb`     | Native direct-USB ADB, persistent authorization keys, bounded operation events and terminable worker services                |
-| `rkdevtool-cli`     | Arguments, short aliases, terminal/JSON/JSONL output and exit codes                                                          |
-| `rkdevtool-tauri`   | Desktop lifecycle, IPC, device snapshots and event forwarding                                                                |
-| `rkdevtool-wasm`    | WebUSB, browser file sources/sinks, local futures and JavaScript bindings                                                    |
-| `rkdevtool-mcp`     | MCP tools, stdio and Streamable HTTP, progress, task access and execution policy                                             |
+| Package             | Responsibility                                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `rkdevtool-formats` | Bounded random-access sources, RKFW/RKAF indexing, Loader/IDBlock/ECC, parameter/GPT and Android sparse formats     |
+| `rkdevtool-core`    | Device sessions, complete preflight, source/target-bound flash plans, execution, cancellation and structured events |
+| `rkdevtool-native`  | OS USB transports, official Windows driver, files, cache, device locks and task services                            |
+| `rkdevtool-adb`     | Native direct-USB ADB, persistent authorization keys, bounded operation events and terminable worker services       |
+| `rkdevtool-cli`     | Arguments, short aliases, terminal/JSON/JSONL output and exit codes                                                 |
+| `rkdevtool-tauri`   | Desktop lifecycle, IPC, device snapshots and event forwarding                                                       |
+| `rkdevtool-wasm`    | WebUSB, browser file sources/sinks, local futures and JavaScript bindings                                           |
+| `rkdevtool-mcp`     | MCP tools, stdio and Streamable HTTP, progress, task access and execution policy                                    |
 
 The Rust dependency direction is:
 
