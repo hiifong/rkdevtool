@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
+license.workspace = true
 rust-version.workspace = true
 description = "Browser File and WebUSB host adapter for the RKDevTool engine"
 

@@ -25,6 +25,9 @@
   },
   "bundle": {
     "active": true,
+    "homepage": "https://rkdevtool.f.style",
+    "license": "GPL-3.0-only",
+    "licenseFile": "../../../LICENSE",
     "createUpdaterArtifacts": true,
     "targets": ["app", "dmg", "appimage", "deb", "nsis"],
     "resources": [],

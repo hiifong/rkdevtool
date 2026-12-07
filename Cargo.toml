@@ -18,6 +18,8 @@ version = "0.17.0-beta2"
 edition = "2021"
 authors = ["hiifong <f@f.style>"]
 repository = "https://github.com/hiifong/rkdevtool"
+homepage = "https://rkdevtool.f.style"
+license = "GPL-3.0-only"
 rust-version = "1.94"
 
 [workspace.dependencies]

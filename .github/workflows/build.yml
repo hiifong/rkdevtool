@@ -285,7 +285,8 @@ jobs:
           mkdir -p release-assets
           tar -czf "release-assets/$cli_archive" \
             -C "target/${{ matrix.target }}/release" \
-            "rkdevtool-cli${{ matrix.extension }}" "rkdevtool-mcp${{ matrix.extension }}"
+            "rkdevtool-cli${{ matrix.extension }}" "rkdevtool-mcp${{ matrix.extension }}" \
+            -C "$GITHUB_WORKSPACE" LICENSE
           printf 'archive=%s\n' "$cli_archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:

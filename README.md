@@ -1,424 +1,275 @@
-# RKDevTool
+<p align="center">
+  <img src="packages/ui/src/assets/logo.svg" alt="RKDevTool mascot 小启灵" width="120" />
+</p>
 
-Cross-platform Rockchip USB tools with firmware processing and RockUSB operations implemented entirely in Rust, shared by the desktop GUI, CLI, WebUSB/WASM application, and streaming MCP server.
+<h1 align="center">RKDevTool</h1>
 
-瑞芯微跨平台 USB 烧录工具。固件处理与 RockUSB 烧录、维护功能均为纯 Rust 实现，桌面 GUI、CLI、WebUSB/WASM 网页和流式 MCP 服务共用同一套 Rust 核心。
+<p align="center">Cross-platform Rockchip USB tools · 跨平台瑞芯微 USB 工具</p>
 
-**[English](#english)** · **[中文](#中文)**
+Firmware processing and every RockUSB operation run on a shared, pure Rust core, with four entry points: desktop GUI, CLI, WASM/WebUSB app, and streaming MCP server. Desktop and web interfaces share Vue pages.
 
-**[Web App / 网页版](https://rkdevtool.f.style)**
+固件处理与所有 RockUSB 功能均由共享的纯 Rust 核心实现，提供桌面 GUI、CLI、WASM/WebUSB 网页版和流式 MCP 服务四种入口；桌面与网页界面共用 Vue 页面。
 
-[Illustrated Web Guide / Web 图文教程](https://rkdevtool.f.style/guide/)
+**[Official Website & Web App / 官网与网页版](https://rkdevtool.f.style)** · **[Download / 下载](https://github.com/hiifong/rkdevtool/releases)** · **[Illustrated Guide / 图文教程](https://rkdevtool.f.style/guide/)** · **[CLI](docs/cli.md)** · **[MCP](docs/mcp.md)**
 
-[Architecture / 架构](docs/architecture.md) · [CLI](docs/cli.md) · [WebUSB](docs/web.md) · [ADB](docs/adb.md) · [MCP](docs/mcp.md) · [Agent Skill](skills/rkdevtool/SKILL.md)
-
-CLI/MCP archives are named `rkdevtool-cli_<version>_<target>.tar.gz`; desktop installers also include the CLI.
-
-CLI/MCP 命令行发布包统一命名为 `rkdevtool-cli_<version>_<target>.tar.gz`，桌面安装包内含 CLI。
+[English](#english) · [中文](#中文) · [WebUSB](docs/web.md) · [ADB](docs/adb.md) · [Architecture / 架构](docs/architecture.md) · [Agent setup / 智能体接入](docs/agents.md)
 
 ## Screenshots / 界面预览
 
-Screenshots show the current WebUSB interface; the desktop app shares the same page layout.
+The current Web interface, with the same page layout as the desktop app. / 当前 Web 界面，桌面版共用同一页面布局。
 
-截图来自当前 WebUSB 界面，桌面版共用同一页面布局。
+| Download Image / 下载镜像                                    | Upgrade Firmware / 升级固件                                      |
+| ------------------------------------------------------------ | ---------------------------------------------------------------- |
+| ![Download Image / 下载镜像](docs/images/download-image.jpg) | ![Upgrade Firmware / 升级固件](docs/images/upgrade-firmware.jpg) |
+| **Advanced / 高级功能**                                      | **ADB Tools / ADB 工具**                                         |
+| ![Advanced / 高级功能](docs/images/advanced.jpg)             | ![ADB Tools / ADB 工具](docs/images/adb.jpg)                     |
 
-### Download Image / 下载镜像
+<details>
+<summary>Dark theme / 深色主题</summary>
 
-![Download Image](./docs/images/download-image.jpg)
+![Dark theme / 深色主题](docs/images/dark-theme.jpg)
 
-### Upgrade Firmware / 升级固件
-
-![Upgrade Firmware](./docs/images/upgrade-firmware.jpg)
-
-### Advanced / 高级功能
-
-![Advanced](./docs/images/advanced.jpg)
-
----
+</details>
 
 ## English
 
-A modern alternative to the official Windows-only RKDevTool, with real-time logs, device polling, and native builds for macOS, Windows, and Linux. Firmware processing and all RockUSB workflows use a pure Rust backend.
+### Get started
 
-The [web application](https://rkdevtool.f.style) currently supports macOS and Linux. Use a browser that supports WebUSB to flash without installing the desktop application. See [WebUSB requirements](docs/web.md) for browser and driver setup.
+- **Desktop:** download an installer from [Releases](https://github.com/hiifong/rkdevtool/releases). It includes the GUI and matching CLI.
+- **Web:** open [rkdevtool.f.style](https://rkdevtool.f.style) on macOS or Linux in a current Chrome or Edge browser. Follow the [illustrated guide](https://rkdevtool.f.style/guide/) to connect a board and choose a flashing workflow.
+- **Automation:** use the standalone [CLI](docs/cli.md), [MCP server](docs/mcp.md), or repository [agent skill](skills/rkdevtool/SKILL.md); none requires the desktop app or a system webview.
 
-On Windows, the official Rockusb driver cannot be used by browser WebUSB. Trying the web application requires manually rebinding the device to a WebUSB-compatible driver such as WinUSB. **This is not recommended**: changing the binding affects access by official Rockchip tools and the native desktop/CLI/MCP versions, and their use requires restoring the official Rockusb driver. Windows users should use the desktop application or CLI with the official driver.
+| Platform / runtime | Desktop download                         | Standalone CLI + MCP / Web                                                                                    |
+| ------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| macOS              | Universal `.dmg` — Apple Silicon + Intel | ARM64 / x86-64                                                                                                |
+| Windows            | x64 `.exe` — NSIS installer              | x86-64                                                                                                        |
+| Linux              | x86-64 / ARM64 `.AppImage` and `.deb`    | x86-64 / ARM64                                                                                                |
+| Browser / WASM     | No installation                          | [Web app](https://rkdevtool.f.style): recommended on macOS/Linux; Windows needs WinUSB and is not recommended |
 
-### Features
+Standalone archives are named `rkdevtool-cli_<version>_<target>.tar.gz` and contain both executables (`.exe` on Windows). Desktop installation does not add the bundled CLI to `PATH`; see [installed paths](docs/cli.md#desktop-distribution) and [target names](docs/cli.md#standalone-downloads). macOS release builds are signed and notarized. Linux builds use Ubuntu 22.04 on both architectures.
 
-| Page                 | Description                                                                                                                                         |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Download Image**   | Flash Loader and partition images through RockUSB; supports partition-table and write-by-address modes                                              |
-| **Upgrade Firmware** | Index and validate `update.img`, install its Loader IDBlock, then stream each partition through RockUSB                                             |
-| **Advanced**         | Download Boot, extract firmware, read chip/Flash/Capability info, erase, reboot, switch storage, export images, and more                            |
-| **ADB Tools**        | Interactive xterm.js terminal, remote files, upload/download, PNG screenshots and Android reboot targets on desktop and Web; command support in CLI |
+### What you can do
 
-- Auto-poll RockUSB devices; status bar shows Maskrom / Loader mode
-- Live log panel with in-place progress updates (`Download Image... (xx%)`)
-- Switch target device from the status bar when multiple devices are connected
-- Light, dark and system themes shared by the desktop and web apps, with the preference saved locally
-- After downloading a Loader, use **Partition table** to fill the download form from the device's GPT or Rockchip parameter. Existing image paths are preserved, and the form is saved locally.
-- CLI and MCP run independently of the GUI and system webview. CLI offers colored help, short aliases, JSON results and JSONL progress.
-- The browser application shares the Vue UI and Rust engine through WASM. Files stay in the browser and are read in bounded slices, including packages larger than 4 GiB.
-- MCP supports stdio and Streamable HTTP/SSE, request progress, retained operations, cancellation and idempotent execution. See the [agent guide](docs/agents.md).
+| Page             | Capabilities                                                                                                                            |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Download Image   | Download Loader and flash partition images by partition table or address; populate the form from the device's GPT / Rockchip parameter  |
+| Upgrade Firmware | Inspect and validate `update.img`, install its Loader IDBlock, and stream each partition through RockUSB                                |
+| Advanced         | Download Boot, extract firmware, read chip / Flash / Capability information, erase, export, reboot and switch storage                   |
+| ADB Tools        | Interactive terminal, remote files, upload/download, PNG screenshot preview and Android reboot targets; CLI commands are also available |
 
-### Pure Rust RockUSB backend
+Desktop and Web share device selection, live logs, progress, saved forms, and light / dark / system themes. Web firmware files stay in the browser and are read in bounded slices, including packages larger than 4 GiB. Directory extraction requires desktop or CLI; browser exports need a save-file picker. See [WebUSB capabilities](docs/web.md#available-capabilities) and [ADB requirements](docs/adb.md).
 
-All RockUSB operations use the shared Rust backend: device discovery, Loader/Boot
-download, image and firmware flashing, unpacking, partition-table and device
-queries, reset, Maskrom entry, storage switching, erase and export. Clearing the
-serial number, detecting secure mode, exporting the Loader's serial log and
-requesting USB3 are also implemented in Rust for desktop, CLI, MCP and WebUSB.
-These operations depend on the board's ROM/Loader capabilities; secure-mode
-detection requires Maskrom.
+RockUSB discovery, Loader/Boot transfer, firmware and image flashing, extraction, partition/device queries, erase/export, reset, Maskrom entry and storage switching are implemented in Rust. Serial clearing, secure-mode detection, Loader serial-log export and USB3 switching use the same backend. Availability depends on the board's ROM/Loader; secure-mode queries require Maskrom, and WebUSB cannot confirm negotiated USB speed.
 
-The application has no dependency on the official `upgrade_tool`: it does not
-launch or bundle the executable, and building requires only the
-`vendor/rockchiprs` protocol submodule. Linux
-ARM64 uses the same implementation as other native platforms. After a USB3
-switch, WebUSB may require clicking **Connect** again to authorize the new USB
-identity; browsers cannot confirm the negotiated USB speed.
+### Platforms and USB access
 
-### Workspace and independent entry points
+**WebUSB:** macOS and Linux are currently supported. Use HTTPS or localhost, a browser with WebUSB and Web Locks, and explicit device authorization. A Maskrom → Loader transition may need a second authorization for the same board; see [connection and reconnection](docs/web.md#device-and-file-access).
 
-| Package             | Responsibility                                                                |
-| ------------------- | ----------------------------------------------------------------------------- |
-| `rkdevtool-formats` | RKFW/RKAF, parameter/GPT, sparse images and Loader/IDBlock encodings          |
-| `rkdevtool-core`    | Portable device sessions, validated plans, execution, cancellation and events |
-| `rkdevtool-native`  | Native USB/drivers, file IO, process locks and task services                  |
-| `rkdevtool-adb`     | Direct USB ADB, persistent authorization and cancellable isolated workers     |
-| `rkdevtool-cli`     | Terminal commands and automation output                                       |
-| `rkdevtool-tauri`   | Desktop lifecycle and IPC adapter                                             |
-| `rkdevtool-wasm`    | Browser Blob IO and WebUSB protocol adapter                                   |
-| `rkdevtool-mcp`     | Agent tools over stdio and Streamable HTTP                                    |
+**Windows native desktop / CLI / MCP:** install the official Rockchip **Rockusb** driver with DriverAssistant or the board vendor's official driver package. Reconnect the board or re-enter Maskrom, and confirm the Rockusb binding in Device Manager. RKDevTool does not bundle or install this driver.
 
-`packages/ui` contains shared Vue pages; `packages/client` defines the injected
-client/platform contracts. Formats and core compile for WASM without Tauri,
-Tokio, native USB or filesystem APIs.
+**Windows WebUSB is currently not recommended.** The official Rockusb driver does not support browser WebUSB. Trying the web app requires manually rebinding the device to WinUSB, which affects official Rockchip tools and native RKDevTool access. Keep the official driver and use desktop or CLI for the normal Windows workflow.
 
-```bash
-# The protocol submodule is the only submodule required for all builds.
-git submodule update --init --recursive vendor/rockchiprs
-cargo run -- --help
-cargo run -p rkdevtool-cli -- fi /path/to/update.img --json
-cargo run -p rkdevtool-mcp -- --transport stdio
-
-# Browser development (Node and wasm-pack required).
-npm ci
-rustup target add wasm32-unknown-unknown
-cargo install wasm-pack --locked
-npm run dev:web
-```
-
-Device operations require an exact selected board. `--dry-run` never downloads
-Loader or writes a device. MCP defaults to read-only; enable `--allow-write`
-within the intended target scope to execute authorized operations.
-
-### Download
-
-Get installers from [Releases](https://github.com/hiifong/rkdevtool/releases):
-
-| Platform             | Format                                 |
-| -------------------- | -------------------------------------- |
-| macOS                | `.dmg` (Universal, signed + notarized) |
-| Windows              | `.exe` (NSIS installer)                |
-| Linux x86-64 / ARM64 | `.AppImage` / `.deb`                   |
-
-Linux ARM64 command-line downloads use `rkdevtool-cli_<version>_aarch64-unknown-linux-gnu.tar.gz`
-and include both CLI and MCP. ARM64 desktop installers bundle the matching CLI.
-Both Linux architectures are built natively on Ubuntu 22.04.
-
-> CI Artifacts from `main` branch pushes are for development only. **macOS artifacts are not notarized** and cannot be opened by double-click. Use Release builds for distribution.
-
-### Development
-
-**Requirements**
-
-- [Node.js](https://nodejs.org/) 22.19+ for the GUI/web frontend
-- [Rust](https://rustup.rs/) 1.94+ (stable)
-- Desktop only: [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
-
-**Windows Rockusb driver (native desktop / CLI / MCP)**
-
-The native desktop, CLI and MCP versions on Windows require the official Rockchip
-`Rockusb` driver for device discovery and flashing. Install it with Rockchip's DriverAssistant / official RKDevTool package,
-then unplug and reconnect the board or re-enter Maskrom mode. In Device Manager,
-the board should be bound to the Rockchip Rockusb driver rather than an unknown,
-ADB, or generic WinUSB device. RKDevTool does not install or bundle this driver.
+<details>
+<summary>Windows WebUSB experiment: install WinUSB and restore Rockusb</summary>
 
 <a id="windows-webusb-en"></a>
 
-**Try the WASM web application on Windows (not recommended)**
+This experimental setup is outside the currently supported macOS/Linux web platforms. Browser permission alone cannot make the official driver compatible with WebUSB.
 
-This is an experimental setup, outside the currently supported macOS/Linux web platforms. Keep the official Rockusb driver and use the desktop app or CLI unless you specifically need to try WebUSB. Changing browser permissions alone cannot make the official driver compatible with WebUSB.
+1. Close RKDevTool desktop/CLI/MCP, official Rockchip tools and other browser tabs using the board. Connect the board in Maskrom with a USB data cable. Note its hardware ID in Device Manager: Rockchip's vendor ID is `VID_2207`; also verify the product/interface ID to identify the exact board.
+2. Download [Zadig from its official website](https://zadig.akeo.ie/) and run it as administrator. Choose **Options → List All Devices**, select the board's Rockusb device/interface, and verify its USB ID. Change only the intended board interface; do not select a USB hub, keyboard, mouse or composite parent.
+3. Select **WinUSB** and click **Replace Driver** (or **Install Driver**). Reconnect the board and confirm that driver details show `WinUSB.sys`.
+4. Open the [web app](https://rkdevtool.f.style) in current Chrome or Edge. Click **Connect device**, select the board and authorize it. Driver installation and browser authorization are separate steps.
+5. Maskrom and Loader can expose different USB identities. If the new identity still uses Rockusb, repeat setup for that board identity, then click **Connect device / Connect Loader** and authorize the same board. If RAM Loader transfer has completed, reconnect to confirm readiness instead of downloading it again.
 
-1. Close RKDevTool desktop/CLI/MCP, official Rockchip tools and other browser tabs using the board. Connect the board in Maskrom mode with a USB data cable, and note its hardware ID in Device Manager. Rockchip's vendor ID is `VID_2207`; also check the product/interface ID to identify the exact board.
-2. Download [Zadig from its official website](https://zadig.akeo.ie/) and run it with administrator privileges. Choose **Options → List All Devices**, then select the board's Rockusb device/interface and verify its USB ID. Only change the intended board interface; do not select a USB hub, keyboard, mouse or composite parent.
-3. Select **WinUSB** as the target driver and click **Replace Driver** (or **Install Driver**, depending on the current binding). Reconnect the board after installation, and confirm its driver details show `WinUSB.sys`.
-4. Open the [web application](https://rkdevtool.f.style) in a current Chrome or Edge browser. Click **Connect device**, select the board and authorize it. Browser authorization and driver installation are separate steps.
-5. Switching between Maskrom and Loader can expose a different USB identity. If that identity still uses Rockusb, repeat the driver setup for that board identity, then click **Connect device / Connect Loader** and authorize the same board again. If RAM Loader transfer has completed, reconnect to confirm readiness instead of downloading it again.
+**Restore the official driver:** close the web page. In Device Manager, use **Update driver → Browse my computer for drivers → Let me pick from a list of available drivers** and select the official Rockchip Rockusb driver. If unavailable, reinstall the board vendor's official DriverAssistant package and select Rockusb. Reconnect and confirm `Rockusb.sys` before using official tools or native desktop/CLI/MCP. Restore every USB identity whose binding you changed.
 
-**Restore the official driver:** close the web page, then use Device Manager's **Update driver → Browse my computer for drivers → Let me pick from a list of available drivers** to select the official Rockchip Rockusb driver. If it is unavailable, reinstall the board vendor's official DriverAssistant package and select its Rockusb driver. Reconnect the board and confirm `Rockusb.sys` before using official tools or the native desktop/CLI/MCP versions. Restore each USB identity whose binding you changed.
+References: [Zadig user guide](https://github.com/pbatard/libwdi/wiki/Zadig) · [Chrome WebUSB documentation](https://developer.chrome.com/docs/capabilities/usb).
 
-Driver references: [Zadig user guide](https://github.com/pbatard/libwdi/wiki/Zadig) · [Chrome WebUSB documentation](https://developer.chrome.com/docs/capabilities/usb).
+</details>
 
-Linux desktop extras (CLI/MCP do not require WebKit):
+<a id="development"></a>
 
-```bash
-sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-```
+**Linux USB permissions:** `.deb` installation installs the Rockchip udev rule and reloads udev automatically. For AppImage, standalone CLI/MCP, WebUSB or source builds, run this once from the repository, then reconnect the board:
 
-**USB permissions (flashing without sudo)**
-
-On Linux, RKDevTool needs read/write access to Rockchip USB devices (vendor ID `2207`). Without udev rules you may see USB access errors and must run with `sudo`.
-
-| Install method  | udev setup                                                                                     |
-| --------------- | ---------------------------------------------------------------------------------------------- |
-| **`.deb`**      | Automatic: rule is installed to `/lib/udev/rules.d/` and udev is reloaded during `apt install` |
-| **AppImage**    | Run once: `sudo packaging/linux/install-udev.sh` (from the repo) or copy the rule manually     |
-| **From source** | Manual:                                                                                        |
-
-Manual / AppImage one-liner:
-
-```bash
+```sh
 sudo packaging/linux/install-udev.sh
-# or
-sudo cp packaging/linux/99-rkdevtool-rockchip.rules /lib/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb
 ```
 
-Unplug/replug the device (or re-enter Maskrom), then launch RKDevTool as a normal user. Do **not** run the GUI with `sudo` unless necessary.
+Alternatively, copy `packaging/linux/99-rkdevtool-rockchip.rules` to `/lib/udev/rules.d/`, then run `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb`. The rule grants access to Rockchip USB devices (`2207`). Launch the GUI as your normal user.
 
-No official `upgrade_tool` installation or SDK binary is needed. Native versions
-use the host USB transport (including the official Rockusb driver on Windows);
-the web version uses the browser's WebUSB permissions and compatible driver.
+ADB uses a separate interface and target selection. Enable USB debugging and approve the host on the running device; on Windows its **ADB interface** needs a working WinUSB binding. Do not rebind the RockUSB interface for ADB. A standard Android Bootloader reboot does not guarantee Loader or Maskrom. [ADB guide →](docs/adb.md)
 
-**Run locally**
+### CLI and agents
 
-```bash
+```sh
+rkdevtool-cli --help
+rkdevtool-cli ld --json
+rkdevtool-cli fi /path/to/update.img --json
+rkdevtool-cli --device DEVICE_ID uf /path/to/update.img --dry-run --json
+rkdevtool-mcp --transport stdio
+```
+
+Use the exact device ID returned by discovery. `--dry-run` prepares without downloading Loader or writing a device. CLI supports short aliases, JSON results and JSONL progress. MCP provides stdio and Streamable HTTP/SSE, progress, retained tasks, cancellation and idempotent execution. Its default policy is read-only; authorized writes require `--allow-write` and explicit target scope. See [CLI examples](docs/cli.md), [MCP configuration](docs/mcp.md) and [agent setup](docs/agents.md).
+
+### Build from source
+
+Requirements: [Rust](https://rustup.rs/) **1.94+**, [Node.js](https://nodejs.org/) **22.19+** for GUI/web, and [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for desktop only. CLI/MCP do not require Node or WebKit to build.
+
+```sh
+# The protocol repository is the only required submodule.
 git submodule update --init --recursive vendor/rockchiprs
 npm ci
 npm run tauri dev
-```
 
-**Build**
-
-```bash
+# Desktop installer, including its matching CLI.
 npm run bundle:desktop
-```
 
-Output: `target/release/bundle/` (or `target/<triple>/release/bundle/`).
-
-Run `cargo test --workspace`, `npm test`, `npm run check:boundaries` and
-`npm run check:contracts` for the shared contracts and behavior checks. Build the
-WASM artifacts with `npm run build:wasm` before `npm run test:wasm`. Automated
-tests use simulated USB devices; hardware flashing and successful system boot
-remain separate validation steps.
-
-### Release (maintainers)
-
-Pushing a `v*` tag triggers GitHub Actions to build all platforms and publish a Release:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-macOS signing & notarization secrets:
-
-| Secret                       | Description                                        |
-| ---------------------------- | -------------------------------------------------- |
-| `APPLE_CERTIFICATE`          | **Developer ID Application** cert (.p12, base64)   |
-| `APPLE_CERTIFICATE_PASSWORD` | Password used when exporting .p12                  |
-| `KEYCHAIN_PASSWORD`          | Temporary CI keychain password                     |
-| `APPLE_ID`                   | Apple ID email                                     |
-| `APPLE_PASSWORD`             | [App-specific password](https://appleid.apple.com) |
-| `APPLE_TEAM_ID`              | Developer Team ID                                  |
-
-### Tech stack
-
-- **Frontend**: Vue 3 + TypeScript + Vite + vue-i18n
-- **Backend**: Rust (shared RockUSB engine, native USB/driver transports, Tauri 2 IPC and WASM/WebUSB)
-
----
-
-## 中文
-
-相比官方仅支持 Windows 的工具，RKDevTool 提供 macOS / Linux 原生版本、实时日志输出与现代界面。固件处理及所有 RockUSB 操作均通过纯 Rust 后端实现。
-
-WASM [网页版](https://rkdevtool.f.style)当前仅支持 macOS 和 Linux，使用支持 WebUSB 的浏览器即可烧录，无需安装桌面应用。浏览器及驱动要求见 [WebUSB 文档](docs/web.md)。
-
-Windows 上的浏览器 WebUSB 无法使用官方 Rockusb 驱动。如需尝试网页版，需要自行将设备改绑为 WinUSB 等兼容 WebUSB 的驱动。**不推荐这样做**：更改驱动绑定会影响官方瑞芯微工具及原生桌面版、CLI、MCP 对设备的访问，使用这些工具时需要恢复官方 Rockusb 驱动。Windows 用户建议保留官方驱动，使用桌面版或 CLI。
-
-### 功能
-
-| 页面         | 说明                                                                                                  |
-| ------------ | ----------------------------------------------------------------------------------------------------- |
-| **下载镜像** | 通过 RockUSB 按分区表烧录 Loader / 各分区镜像，支持按地址写入                                         |
-| **升级固件** | 索引并校验 `update.img`，安装 Loader IDBlock 后通过 RockUSB 分块写入各分区                            |
-| **高级功能** | 下载 Boot、解包固件、读取芯片/Flash/Capability 信息，以及擦除、重启、切换存储、导出镜像等操作         |
-| **ADB 工具** | 桌面版和 Web 版提供 xterm.js 交互式终端、文件浏览与上传下载、PNG 截图和常用重启操作；CLI 提供对应命令 |
-
-- 自动轮询 RockUSB 设备，状态栏显示当前连接模式（Maskrom / Loader）
-- 实时日志面板，进度行原地刷新（`Download Image... (xx%)`）
-- 多设备时可在状态栏切换目标设备
-- 桌面版与网页版均支持浅色、深色和跟随系统主题，并自动保存主题偏好
-- 下载 Loader 后，点击**设备分区表**可将设备 GPT 或 Rockchip parameter 中的分区填入下载表单，保留已有镜像路径，并自动保存表单配置。
-- CLI 和 MCP 可独立运行，无需启动 GUI 或安装 WebView。CLI 提供彩色帮助、短别名、JSON 结果与 JSONL 进度。
-- 网页通过 WASM 复用同一 Rust 核心与 Vue 页面；固件在浏览器内分块读取，不上传固件，也不把大于 4 GiB 的包整体放进 WASM 内存。
-- MCP 支持 stdio、Streamable HTTP/SSE、实时进度、任务查询、取消及幂等恢复，配套 [Agent 使用指南](docs/agents.md) 与仓库内 Skill。
-
-### 纯 Rust RockUSB 后端
-
-所有 RockUSB 功能均通过共享 Rust 后端实现，包括设备发现、Loader / Boot 下载、
-镜像与固件烧录、解包、分区表和设备信息读取、重启、进入 Maskrom、切换存储、
-擦除和导出。清空序列号、检测安全模式、导出 Loader 串口日志、请求切换 USB3
-同样由 Rust 实现，桌面版、CLI、MCP 和 WebUSB 共用实现。具体操作仍受设备
-ROM / Loader 能力限制；安全模式检测需要处于 Maskrom。
-
-应用运行、构建与打包均不依赖官方 `upgrade_tool`，也不会调用或内置该工具；
-构建只需初始化 `vendor/rockchiprs` 协议子模块。Linux ARM64 与其他原生平台使用
-同一套实现。切换 USB3 后，WebUSB 可能需要再次点击**连接设备**授权新的 USB
-身份；浏览器无法确认实际协商的 USB 速率。
-
-### 工程结构与独立运行
-
-工程分为格式解析、可移植烧录核心、原生平台服务、独立 ADB 服务和 CLI/Tauri/WASM/MCP 适配器共八个 Rust crate。共享 Vue 页面位于 `packages/ui`，平台能力与客户端契约位于 `packages/client`。核心不依赖 Tauri、Tokio、原生 USB 或文件系统，详见[架构文档](docs/architecture.md)。
-
-```bash
-# 所有版本的构建都只需初始化协议子模块。
-git submodule update --init --recursive vendor/rockchiprs
-cargo run -- --help
-cargo run -p rkdevtool-cli -- fi /path/to/update.img --json
+# Independent Rust entry points.
+cargo run -p rkdevtool-cli -- --help
 cargo run -p rkdevtool-mcp -- --transport stdio
 
-# 网页开发，需要 Node 和 wasm-pack。
-npm ci
+# Web development; opens at http://localhost:1422.
 rustup target add wasm32-unknown-unknown
 cargo install wasm-pack --locked
 npm run dev:web
 ```
 
-`--dry-run` 只预检，不下载 Loader 或写入设备。MCP 默认只读，执行已授权操作时需在对应设备范围内启用 `--allow-write`。网页版需要 HTTPS/localhost 和支持 WebUSB 的浏览器，驱动要求及浏览器限制见 [WebUSB 文档](docs/web.md)。
+Linux desktop builds additionally need `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`. Desktop bundles are written to `target/release/bundle/` or `target/<triple>/release/bundle/`. `npm run build:web` produces `apps/web/dist`.
 
-### 下载
+The application does not launch or bundle official `upgrade_tool` binaries, and their submodule has been removed. Only `vendor/rockchiprs` is required. Eight Rust crates separate formats, portable core, native services, ADB and the CLI/Tauri/WASM/MCP adapters. The shared frontend is Vue 3 + TypeScript + Vite + vue-i18n. [Architecture and package map →](docs/architecture.md)
 
-在 [Releases](https://github.com/hiifong/rkdevtool/releases) 获取安装包：
+Run `cargo test --workspace`, `npm test`, `npm run check:boundaries` and `npm run check:contracts`. For WASM, run `npm run build:wasm` before `npm run test:wasm`. Automated USB tests use simulated devices; hardware flashing and system boot require separate validation.
 
-| 平台                 | 格式                               |
-| -------------------- | ---------------------------------- |
-| macOS                | `.dmg`（Universal，已签名 + 公证） |
-| Windows              | `.exe`（NSIS 安装包）              |
-| Linux x86-64 / ARM64 | `.AppImage` / `.deb`               |
+## 中文
 
-Linux ARM64 命令行包为 `rkdevtool-cli_<version>_aarch64-unknown-linux-gnu.tar.gz`，
-内含原生 ARM64 CLI 和 MCP；桌面安装包也内置同架构 CLI。
-Linux 的两种架构均在 Ubuntu 22.04 上原生构建。
+### 开始使用
 
-> push `main` 分支的 CI Artifacts 仅供开发测试，**macOS 未公证，无法直接双击打开**。请从 Release 下载正式版。
+- **桌面版：**从 [Releases](https://github.com/hiifong/rkdevtool/releases) 下载系统对应的安装包，内含图形界面和同架构 CLI。
+- **网页版：**在 macOS 或 Linux 上使用当前版本的 Chrome / Edge 打开 [rkdevtool.f.style](https://rkdevtool.f.style)，按[图文教程](https://rkdevtool.f.style/guide/)连接开发板并选择烧录方式。
+- **自动化：**使用独立 [CLI](docs/cli.md)、[MCP 服务](docs/mcp.md)或仓库内的 [Agent Skill](skills/rkdevtool/SKILL.md)，无需启动桌面应用或安装系统 WebView。
 
-### 开发
+| 平台 / 运行方式 | 桌面安装包                                    | 独立 CLI + MCP / 网页                                                                    |
+| --------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| macOS           | Universal `.dmg`，兼容 Apple Silicon 与 Intel | ARM64 / x86-64                                                                           |
+| Windows         | x64 `.exe`，NSIS 安装包                       | x86-64                                                                                   |
+| Linux           | x86-64 / ARM64 `.AppImage` 与 `.deb`          | x86-64 / ARM64                                                                           |
+| 浏览器 / WASM   | 无需安装                                      | [网页版](https://rkdevtool.f.style)：推荐 macOS/Linux；Windows 需改绑 WinUSB，当前不推荐 |
 
-**环境要求**
+独立包统一命名为 `rkdevtool-cli_<version>_<target>.tar.gz`，同时包含 CLI 与 MCP（Windows 为 `.exe`）。桌面安装不会将内置 CLI 加入 `PATH`，[安装路径](docs/cli.md#desktop-distribution)与[目标名称](docs/cli.md#standalone-downloads)见 CLI 文档。macOS 正式发布构建经过签名与公证；Linux 两种架构均在 Ubuntu 22.04 上构建。
 
-- GUI/网页前端需要 [Node.js](https://nodejs.org/) 22.19+
-- [Rust](https://rustup.rs/) 1.94+（stable）
-- 仅桌面端需要 [Tauri 前置条件](https://v2.tauri.app/start/prerequisites/)
+### 可以做什么
 
-**Windows Rockusb 驱动（原生桌面版 / CLI / MCP）**
+| 页面     | 功能                                                                                    |
+| -------- | --------------------------------------------------------------------------------------- |
+| 下载镜像 | 下载 Loader，按分区表或地址烧录镜像；从设备 GPT / Rockchip parameter 填入分区表单       |
+| 升级固件 | 索引并校验 `update.img`，安装 Loader IDBlock，再通过 RockUSB 分块写入各分区             |
+| 高级功能 | 下载 Boot、解包固件、读取芯片 / Flash / Capability 信息，以及擦除、导出、重启和切换存储 |
+| ADB 工具 | 交互式终端、远程文件浏览与上传下载、PNG 截图预览和 Android 重启操作；CLI 也提供对应命令 |
 
-Windows 下的原生桌面版、CLI 和 MCP 必须安装瑞芯微官方 `Rockusb` 驱动，设备发现和烧录功能才能正常工作。
-请使用瑞芯微 DriverAssistant 软件包安装驱动，然后重新插拔设备，
-或重新进入 Maskrom 模式。在设备管理器中，应确认设备已绑定 Rockchip Rockusb 驱动，
-而不是未知设备、ADB 驱动或通用 WinUSB 驱动。RKDevTool 不会自动安装或内置该驱动。
+桌面和网页共用设备选择、实时日志与进度、表单保存，以及浅色 / 深色 / 跟随系统主题。网页中的固件留在浏览器本地，按需分块读取，支持大于 4 GiB 的包。目录解包需要桌面版或 CLI，网页导出需要浏览器提供保存文件选择器。详见 [WebUSB 能力](docs/web.md#available-capabilities)和 [ADB 要求](docs/adb.md)。
+
+设备发现、Loader / Boot 下载、固件与镜像烧录、解包、分区与设备信息读取、擦除与导出、重启、进入 Maskrom 和切换存储均由 Rust 实现。清空序列号、检测安全模式、导出 Loader 串口日志、请求切换 USB3 同样共用该后端。具体能力取决于开发板 ROM / Loader；检测安全模式需要 Maskrom，WebUSB 无法确认实际协商的 USB 速率。
+
+### 平台与 USB 访问
+
+**WebUSB：**当前支持 macOS 和 Linux，需要 HTTPS / localhost、支持 WebUSB 与 Web Locks 的浏览器，以及明确的设备授权。Maskrom → Loader 切换后可能需要再次授权同一块板子，见[连接与重连说明](docs/web.md#device-and-file-access)。
+
+**Windows 原生桌面版 / CLI / MCP：**需要使用 DriverAssistant 或开发板厂商官方驱动包安装瑞芯微 **Rockusb** 驱动。重新插拔或进入 Maskrom 后，在设备管理器中确认 Rockusb 绑定。RKDevTool 不会内置或自动安装此驱动。
+
+**当前不推荐在 Windows 使用 WebUSB。**默认官方 Rockusb 驱动不支持浏览器 WebUSB。尝试网页版需要自行改绑 WinUSB，会影响官方瑞芯微工具和原生 RKDevTool 访问设备。Windows 常规使用建议保留官方驱动，选择桌面版或 CLI。
+
+<details>
+<summary>Windows WebUSB 实验步骤：改绑 WinUSB 与恢复 Rockusb</summary>
 
 <a id="windows-webusb-zh"></a>
 
-**在 Windows 上尝试 WASM 网页版（不推荐）**
+此方式属于实验性使用，不在当前 macOS / Linux 网页版支持范围内。仅重新授权浏览器，无法让官方驱动兼容 WebUSB。
 
-以下属于实验性使用方式，不在当前 macOS/Linux 网页版支持范围内。除非确实需要体验 WebUSB，建议保留官方 Rockusb 驱动，使用桌面版或 CLI。仅重新授权浏览器，无法让官方驱动兼容 WebUSB。
+1. 关闭占用开发板的 RKDevTool 桌面版、CLI、MCP、官方瑞芯微工具和其他网页。使用 USB 数据线连接处于 Maskrom 的开发板，在设备管理器中记录硬件 ID。瑞芯微厂商 ID 为 `VID_2207`，还需核对产品和接口 ID，确认是目标板。
+2. 从 [Zadig 官网](https://zadig.akeo.ie/)下载工具，以管理员权限运行。选择 **Options → List All Devices**，选中目标板的 Rockusb 设备或接口并核对 USB ID。只修改目标板接口，不要选择 USB Hub、键盘、鼠标或复合设备父节点。
+3. 选择 **WinUSB**，点击 **Replace Driver**（未安装驱动时可能为 **Install Driver**）。重新连接开发板，在驱动程序详细信息中确认 `WinUSB.sys`。
+4. 使用当前版本 Chrome / Edge 打开[网页版](https://rkdevtool.f.style)，点击**连接设备**，选择并授权目标板。驱动安装与浏览器授权是两个独立步骤。
+5. Maskrom 与 Loader 可能使用不同 USB 身份。若新身份仍绑定 Rockusb，对该板身份重复配置，再点击**连接设备 / 连接 Loader**重新授权同一块板子。若 RAM Loader 已传输完成，应重新连接以确认就绪，不要重复下载 Loader。
 
-1. 关闭占用开发板的 RKDevTool 桌面版、CLI、MCP、官方瑞芯微工具和其他网页。使用 USB 数据线将开发板连接为 Maskrom 模式，并在设备管理器中记录硬件 ID。瑞芯微厂商 ID 为 `VID_2207`，还需核对产品及接口 ID，确认是目标开发板。
-2. 从 [Zadig 官网](https://zadig.akeo.ie/)下载工具，以管理员权限运行。选择 **Options → List All Devices**，选中目标开发板的 Rockusb 设备或接口，核对 USB ID。只修改目标开发板接口，不要选择 USB Hub、键盘、鼠标或复合设备父节点。
-3. 将目标驱动选为 **WinUSB**，点击 **Replace Driver**（未安装驱动时可能显示 **Install Driver**）。安装完成后重新连接开发板，在驱动程序详细信息中确认显示 `WinUSB.sys`。
-4. 使用当前版本的 Chrome 或 Edge 打开[网页版](https://rkdevtool.f.style)，点击**连接设备**，选择并授权目标开发板。安装驱动和浏览器授权是两个独立步骤。
-5. Maskrom 与 Loader 切换可能产生不同的 USB 身份。如果新身份仍绑定 Rockusb，需要对该开发板身份重复上述驱动配置，再点击**连接设备 / 连接 Loader**重新授权同一块板子。若 RAM Loader 已发送完成，应重新连接以确认就绪，不要重复下载 Loader。
+**恢复官方驱动：**关闭网页，在设备管理器中选择目标设备，依次点击**更新驱动程序 → 浏览我的电脑以查找驱动程序 → 让我从计算机上的可用驱动程序列表中选取**，选择官方 Rockchip Rockusb 驱动。若列表中没有，重新安装开发板厂商提供的官方 DriverAssistant 驱动包，再选择 Rockusb。重新连接并确认 `Rockusb.sys` 后，再使用官方工具或原生桌面版 / CLI / MCP。每个改绑过的 USB 身份均需分别恢复。
 
-**恢复官方驱动：**关闭网页，在设备管理器中选择目标设备，依次点击**更新驱动程序 → 浏览我的电脑以查找驱动程序 → 让我从计算机上的可用驱动程序列表中选取**，选择官方 Rockchip Rockusb 驱动。如果列表中没有，重新安装开发板厂商提供的官方 DriverAssistant 驱动包，再选择 Rockusb 驱动。重新连接开发板，确认驱动为 `Rockusb.sys` 后，再使用官方工具或原生桌面版、CLI、MCP。每个改绑过的 USB 身份都需要分别恢复。
+参考：[Zadig 使用指南](https://github.com/pbatard/libwdi/wiki/Zadig) · [Chrome WebUSB 文档](https://developer.chrome.com/docs/capabilities/usb)。
 
-驱动操作参考：[Zadig 使用指南](https://github.com/pbatard/libwdi/wiki/Zadig) · [Chrome WebUSB 文档](https://developer.chrome.com/docs/capabilities/usb)。
+</details>
 
-Linux 桌面端额外依赖（CLI/MCP 不需要 WebKit）：
+**Linux USB 权限：**`.deb` 安装时自动安装瑞芯微 udev 规则并重载 udev。AppImage、独立 CLI/MCP、WebUSB 或源码运行，可在仓库中执行一次以下命令，然后重新连接开发板：
 
-```bash
-sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-```
-
-**USB 权限（免 sudo 刷机）**
-
-Linux 下 RKDevTool 需要访问瑞芯微 USB 设备（厂商 ID `2207`）。未配置 udev 时可能出现 USB 访问错误，只能使用 `sudo` 刷机。
-
-| 安装方式     | udev 配置                                            |
-| ------------ | ---------------------------------------------------- |
-| **`.deb`**   | 自动：安装时写入 `/lib/udev/rules.d/` 并 reload udev |
-| **AppImage** | 需执行一次：`sudo packaging/linux/install-udev.sh`   |
-| **源码运行** | 手动配置（见下）                                     |
-
-手动 / AppImage 一次性命令：
-
-```bash
+```sh
 sudo packaging/linux/install-udev.sh
-# 或
-sudo cp packaging/linux/99-rkdevtool-rockchip.rules /lib/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb
 ```
 
-重新插拔设备或重新进入 Maskrom 后，以普通用户启动 RKDevTool 即可。除非必要，**不要用 `sudo` 运行图形界面**。
+也可将 `packaging/linux/99-rkdevtool-rockchip.rules` 复制到 `/lib/udev/rules.d/`，再执行 `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb`。规则授予瑞芯微 USB 设备（`2207`）访问权限，之后以普通用户启动图形界面。
 
-无需安装官方 `upgrade_tool` 或准备 SDK 二进制。原生版本使用系统 USB 传输层
-（Windows 支持官方 Rockusb 驱动），网页版使用浏览器 WebUSB 授权及兼容驱动。
+ADB 使用独立接口和设备选择。请在运行系统的设备上启用 USB 调试并授权主机；Windows 下 **ADB 接口**需要可用的 WinUSB 绑定，不要为 ADB 改绑 RockUSB 接口。标准 Android Bootloader 重启不保证进入 Loader 或 Maskrom。[ADB 使用指南 →](docs/adb.md)
 
-**本地运行**
+### CLI 与智能体
 
-```bash
+```sh
+rkdevtool-cli --help
+rkdevtool-cli ld --json
+rkdevtool-cli fi /path/to/update.img --json
+rkdevtool-cli --device DEVICE_ID uf /path/to/update.img --dry-run --json
+rkdevtool-mcp --transport stdio
+```
+
+请使用设备发现返回的确切 ID。`--dry-run` 只预检，不下载 Loader 或写设备。CLI 提供短别名、JSON 结果与 JSONL 进度；MCP 支持 stdio、Streamable HTTP/SSE、进度、任务查询、取消及幂等执行。MCP 默认只读，执行已授权写操作时需启用 `--allow-write` 并明确目标范围。详见 [CLI 示例](docs/cli.md)、[MCP 配置](docs/mcp.md)与 [Agent 接入](docs/agents.md)。
+
+### 源码开发
+
+需要 [Rust](https://rustup.rs/) **1.94+**；GUI / 网页前端需要 [Node.js](https://nodejs.org/) **22.19+**，桌面端还需要 [Tauri 前置依赖](https://v2.tauri.app/start/prerequisites/)。仅构建 CLI/MCP 不需要 Node 或 WebKit。
+
+```sh
+# 唯一需要初始化的子模块是协议仓库。
 git submodule update --init --recursive vendor/rockchiprs
 npm ci
 npm run tauri dev
-```
 
-**构建**
-
-```bash
+# 构建桌面安装包，内含同架构 CLI。
 npm run bundle:desktop
+
+# 独立 Rust 入口。
+cargo run -p rkdevtool-cli -- --help
+cargo run -p rkdevtool-mcp -- --transport stdio
+
+# 网页开发，访问 http://localhost:1422。
+rustup target add wasm32-unknown-unknown
+cargo install wasm-pack --locked
+npm run dev:web
 ```
 
-产物位于 `target/release/bundle/`，指定目标平台时位于 `target/<triple>/release/bundle/`。
+Linux 桌面构建还需要 `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`。桌面产物位于 `target/release/bundle/` 或 `target/<triple>/release/bundle/`；`npm run build:web` 生成 `apps/web/dist`。
 
-验证命令为 `cargo test --workspace`、`npm test`、`npm run check:boundaries` 和 `npm run check:contracts`；先执行 `npm run build:wasm`，再通过 `npm run test:wasm` 验证实际 WASM 产物。自动测试使用模拟 USB，真实设备烧录及开机结果需要单独验证。
+应用不调用、不内置官方 `upgrade_tool` 二进制，其子模块已移除；只需 `vendor/rockchiprs`。八个 Rust crate 分离格式解析、可移植核心、原生服务、ADB 与 CLI/Tauri/WASM/MCP 适配器。共享前端使用 Vue 3 + TypeScript + Vite + vue-i18n。[架构与工程结构 →](docs/architecture.md)
 
-### 发布（维护者）
+验证命令为 `cargo test --workspace`、`npm test`、`npm run check:boundaries` 和 `npm run check:contracts`。WASM 先执行 `npm run build:wasm`，再运行 `npm run test:wasm`。自动 USB 测试使用模拟设备；真实烧录与系统启动需要另行验证。
 
-GitHub Actions 在 push `v*` tag 时自动构建三平台安装包并发布 Release：
+## License / 许可证
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
+RKDevTool is licensed under the **GNU General Public License v3.0** (`GPL-3.0-only`). See [LICENSE](LICENSE) for the full text. Third-party dependencies retain their respective licenses.
 
-macOS 签名与公证需在仓库 Secrets 中配置：
+RKDevTool 采用 **GNU 通用公共许可证第 3 版**（`GPL-3.0-only`），完整条款见 [LICENSE](LICENSE)。第三方依赖保留各自的许可证。
 
-| Secret                       | 说明                                             |
-| ---------------------------- | ------------------------------------------------ |
-| `APPLE_CERTIFICATE`          | **Developer ID Application** 证书（.p12 base64） |
-| `APPLE_CERTIFICATE_PASSWORD` | 导出 .p12 时的密码                               |
-| `KEYCHAIN_PASSWORD`          | CI 临时钥匙串密码                                |
-| `APPLE_ID`                   | Apple ID 邮箱                                    |
-| `APPLE_PASSWORD`             | [应用专用密码](https://appleid.apple.com)        |
-| `APPLE_TEAM_ID`              | Developer Team ID                                |
+<details>
+<summary>Release notes for maintainers / 维护者发布说明</summary>
 
-### 技术栈
+The [build workflow](.github/workflows/build.yml) builds `main` / `dev` pushes as development artifacts. A `v*` tag builds and publishes desktop installers, CLI/MCP archives and updater metadata. Branch artifacts are for development; macOS branch builds are not notarized. Use Release downloads for distribution.
 
-- **前端**：Vue 3 + TypeScript + Vite + vue-i18n
-- **后端**：Rust（共享 RockUSB 核心、原生 USB / 驱动适配、Tauri 2 IPC 与 WASM / WebUSB）
+[构建流程](.github/workflows/build.yml)将 `main` / `dev` 推送构建为开发产物；`v*` tag 构建并发布桌面包、CLI/MCP 压缩包和更新清单。分支产物仅供开发，macOS 分支构建未公证，分发请使用 Release。
 
----
+| Secret                                                            | Purpose / 用途                                                                                                   |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `APPLE_CERTIFICATE`                                               | Developer ID Application `.p12`, base64 / 开发者分发证书                                                         |
+| `APPLE_CERTIFICATE_PASSWORD`                                      | Certificate export password / 证书导出密码                                                                       |
+| `KEYCHAIN_PASSWORD`                                               | Temporary CI keychain / CI 临时钥匙串密码                                                                        |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`                     | Notarization account, [app-specific password](https://appleid.apple.com) and team / 公证账号、应用专用密码与团队 |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Desktop updater signatures / 桌面更新签名                                                                        |
+
+Prepare matching notes under `docs/releases/` before tagging. / 打 tag 前请在 `docs/releases/` 准备对应版本说明。
+
+</details>
