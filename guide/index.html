@@ -1,0 +1,44 @@
+<!-- @format -->
+
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" type="image/x-icon" href="../favicon.ico" />
+    <link rel="icon" type="image/png" sizes="32x32" href="../favicon.png" />
+    <style>
+      :root {
+        color-scheme: light;
+        background: #f1f5f9;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        background: #0b1220;
+      }
+    </style>
+    <script id="theme-init">
+      (() => {
+        let preference = "system";
+        try {
+          preference = localStorage.getItem("rkdevtool-theme") || "system";
+        } catch {}
+        let dark = preference === "dark";
+        if (preference !== "light" && preference !== "dark") {
+          try {
+            dark = matchMedia("(prefers-color-scheme: dark)").matches;
+          } catch {}
+        }
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
+    <title>User Guide</title>
+    <script type="module" crossorigin src="../assets/guide-BwY1uWqv.js"></script>
+    <link rel="modulepreload" crossorigin href="../assets/package-EyM3d1vB.js">
+    <link rel="stylesheet" crossorigin href="../assets/package-6M0dWL71.css">
+    <link rel="stylesheet" crossorigin href="../assets/guide-BlBmOIur.css">
+  </head>
+  <body data-rkdevtool-guide>
+    <div id="app"></div>
+  </body>
+</html>
