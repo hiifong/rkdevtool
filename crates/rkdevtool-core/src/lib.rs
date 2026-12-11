@@ -1,4 +1,5 @@
 //! Shared RockUSB use cases. Hosts implement device, resource, and event ports.
+pub mod disk;
 pub mod error;
 pub mod events;
 pub mod ports;

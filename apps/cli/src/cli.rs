@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 
 #[path = "adb.rs"]
 mod adb;
+#[path = "disk.rs"]
+mod disk;
 
 const HELP_STYLES: Styles = Styles::styled()
     .header(AnsiColor::BrightGreen.on_default().bold())
@@ -47,10 +49,10 @@ struct Cli {
     #[arg(long, global = true, value_enum, default_value = "auto",
         num_args = 0..=1, default_missing_value = "plain", require_equals = true)]
     progress: Progress,
-    /// Inspect the operation without downloading a Loader, writing files or changing the device.
+    /// Prepare without changing the target; compressed disk images may be staged in the cache.
     #[arg(long, global = true)]
     dry_run: bool,
-    /// Explicitly authorize erase operations and serial-number clearing.
+    /// Explicitly authorize disk overwrites, flash erases and serial-number clearing.
     #[arg(long, global = true)]
     yes: bool,
     #[command(subcommand)]
@@ -59,6 +61,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Write complete images to a host-attached external disk.
+    #[command(visible_alias = "dk", help_template = disk::help_template())]
+    Disk {
+        #[command(subcommand)]
+        command: disk::DiskCommand,
+    },
     /// Work with Android Debug Bridge devices over USB.
     #[command(visible_alias = "ad", help_template = adb::help_template())]
     Adb {
@@ -227,6 +235,7 @@ fn subcommand_help_template(mut command: clap::Command) -> StyledStr {
 impl Command {
     fn name(&self) -> &'static str {
         match self {
+            Self::Disk { command } => command.name(),
             Self::Adb { command } => command.name(),
             Self::ListDevices => "list-devices",
             Self::Info => "info",
@@ -631,6 +640,9 @@ fn render_event(event: &TaskEvent, mode: Progress, interactive: bool) {
 }
 
 async fn execute(cli: &Cli) -> Result<Value, NativeError> {
+    if let Command::Disk { command } = &cli.command {
+        return disk::execute(cli, command).await;
+    }
     if let Command::Adb { command } = &cli.command {
         return adb::execute(cli, command).await;
     }
@@ -708,6 +720,15 @@ async fn execute(cli: &Cli) -> Result<Value, NativeError> {
 }
 
 pub fn main() -> ExitCode {
+    if let Some(result) = rkdevtool_native::run_disk_helper() {
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Disk helper: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() == 2 && args[1] == "--internal-adb-worker" {
         return match rkdevtool_adb::worker_main() {

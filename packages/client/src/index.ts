@@ -90,6 +90,7 @@ export type Unsubscribe = () => void;
 /** Presentation contract shared by the desktop and browser entry points. */
 export interface AppClient {
   readonly adb?: import("./adb").AdbClient;
+  readonly disk?: import("./disk").DiskClient;
   readonly capabilities: ClientCapabilities;
   connect(): Promise<void>;
   getToolInfo(): Promise<ToolInfo>;
@@ -123,6 +124,7 @@ export type {
   AdbTerminalOptions,
   AdbTerminalSession,
 } from "./adb";
+export type { PhysicalDisk, PreparedDisk, DiskEvent, DiskClient } from "./disk";
 /** Host services; shared components import no Tauri or browser USB APIs. */
 export interface PlatformServices {
   version(): Promise<string>;

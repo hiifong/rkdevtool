@@ -122,34 +122,35 @@ operation outcome at a safe transfer boundary.
 
 ## Commands
 
-| Command             | Short alias | Purpose                        |
-| ------------------- | ----------- | ------------------------------ |
-| `list-devices`      | `ld`        | List connected devices         |
-| `info`              | `i`         | Read device information        |
-| `partition-list`    | `ppt`       | Read GPT/parameter partitions  |
-| `chip-info`         | `rci`       | Read chip information          |
-| `flash-id`          | `rid`       | Read flash ID                  |
-| `flash-info`        | `rfi`       | Read flash geometry            |
-| `capability`        | `rcb`       | Read protocol capabilities     |
-| `secure-mode`       | `rsm`       | Detect secure mode in Maskrom  |
-| `clear-serial`      | `cs`        | Clear the stored serial number |
-| `export-serial-log` | `rcl`       | Export the Loader's serial log |
-| `switch-usb3`       | `su3`       | Request USB3 re-enumeration    |
-| `test-device`       | `td`        | Test readiness                 |
-| `storage`           | `st`        | Read selected storage          |
-| `switch-storage`    | `ss`        | Select storage                 |
-| `download-boot`     | `db`        | Start RAM Loader               |
-| `write-image`       | `wl`        | Write one image                |
-| `upgrade`           | `uf`        | Upgrade an RKFW/RKAF package   |
-| `download-image`    | `di`        | Write configured image rows    |
-| `erase-sectors`     | `el`        | Erase an explicit sector range |
-| `erase-flash`       | `ef`        | Erase whole storage            |
-| `erase`             | `e`         | Erase a named partition        |
-| `export-image`      | `rl`        | Export device data             |
-| `reboot`            | `rd`        | Reset the board                |
-| `maskrom`           | `mr`        | Enter Maskrom                  |
-| `firmware-info`     | `fi`        | Inspect a local package        |
-| `extract-firmware`  | `xf`        | Extract a local package        |
+| Command             | Short alias | Purpose                          |
+| ------------------- | ----------- | -------------------------------- |
+| `list-devices`      | `ld`        | List connected devices           |
+| `info`              | `i`         | Read device information          |
+| `partition-list`    | `ppt`       | Read GPT/parameter partitions    |
+| `chip-info`         | `rci`       | Read chip information            |
+| `flash-id`          | `rid`       | Read flash ID                    |
+| `flash-info`        | `rfi`       | Read flash geometry              |
+| `capability`        | `rcb`       | Read protocol capabilities       |
+| `secure-mode`       | `rsm`       | Detect secure mode in Maskrom    |
+| `clear-serial`      | `cs`        | Clear the stored serial number   |
+| `export-serial-log` | `rcl`       | Export the Loader's serial log   |
+| `switch-usb3`       | `su3`       | Request USB3 re-enumeration      |
+| `test-device`       | `td`        | Test readiness                   |
+| `storage`           | `st`        | Read selected storage            |
+| `switch-storage`    | `ss`        | Select storage                   |
+| `download-boot`     | `db`        | Start RAM Loader                 |
+| `write-image`       | `wl`        | Write one image                  |
+| `upgrade`           | `uf`        | Upgrade an RKFW/RKAF package     |
+| `download-image`    | `di`        | Write configured image rows      |
+| `erase-sectors`     | `el`        | Erase an explicit sector range   |
+| `erase-flash`       | `ef`        | Erase whole storage              |
+| `erase`             | `e`         | Erase a named partition          |
+| `export-image`      | `rl`        | Export device data               |
+| `reboot`            | `rd`        | Reset the board                  |
+| `maskrom`           | `mr`        | Enter Maskrom                    |
+| `firmware-info`     | `fi`        | Inspect a local package          |
+| `extract-firmware`  | `xf`        | Extract a local package          |
+| `disk`              | `dk`        | Inspect and write external disks |
 
 Erase commands require `--yes`, except during `--dry-run`. Sector arguments use
 512-byte sectors and accept decimal or an explicit `0x` hexadecimal prefix.
@@ -165,6 +166,44 @@ The USB3 reconnect wait has a 30-second deadline. Native USB3 requests on macOS
 and Linux also have a separate 30-second command deadline. The official Windows
 driver uses synchronous I/O; cancellation is acknowledged after the current
 driver call returns, then at the next operation boundary.
+
+## Disk Flasher
+
+The `disk` command uses host-attached external whole disks rather than a RockUSB or ADB
+device. Targets include SD cards, eMMC modules connected through USB readers,
+and external SSDs. The reader must expose the medium as a whole disk. It supports
+complete raw disk images, Rockchip RKFW/RKAF `update.img`
+packages with a compatible block-storage layout, Android sparse images, and
+compressed images (`.img.xz`, `.img.gz`, `.img.bz2`, `.img.zst`, or a ZIP containing
+one `.img`). The same implementation serves the desktop Disk Flasher page,
+which appears before ADB tools. Browser editions cannot open host physical disks.
+
+```sh
+rkdevtool-cli disk list --json
+rkdevtool-cli disk inspect armbian.img.xz --disk /dev/disk4 --json
+rkdevtool-cli disk write armbian.img.xz --disk /dev/disk4 --dry-run --json
+rkdevtool-cli disk write armbian.img.xz --disk /dev/disk4 --confirm /dev/disk4 --yes
+rkdevtool-cli dk w update.img --disk /dev/sdb --confirm /dev/sdb --yes --progress=jsonl
+```
+
+Use the exact ID from `disk list`; IDs differ by operating system. `--disk` is
+required and independent of `--device`, which is rejected for disk commands.
+`disk write` requires both `--yes` and an exact `--confirm ID`, before preparing
+or enumerating a target. A dry run prepares the image and validates capacity
+without changing disk data; decompression can create a temporary cache file.
+
+Nested aliases are `list (ls)`, `inspect (i)` and `write (w)`. Preparation lists
+the target, format, byte counts and compatibility warnings. Writing requests
+system authorization, unmounts the disk, writes aligned ranges, flushes them, and
+reads them back for verification. System and internal disks are protected.
+Ctrl-C requests cancellation at a chunk boundary; interrupted media may be
+incomplete. Safely eject completed media before removing it.
+
+Compressed input is staged in the application cache and cleaned when the
+operation exits. Use `--cache-dir /path/on/a/larger/disk` when the default
+location has insufficient space; neither source nor cache can reside on the
+selected target. See [Disk flashing](disk.md) for format limits,
+authorization and boot-media compatibility.
 
 ```sh
 rkdevtool-cli --device DEVICE_ID wl boot.img --partition boot --verify

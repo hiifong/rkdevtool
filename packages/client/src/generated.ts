@@ -18,6 +18,13 @@ export type DeviceQuery =
   | "partitions"
   | "test";
 
+export type DiskEvent = {
+  completed: number;
+  message: string;
+  stage: string;
+  total?: number | null;
+};
+
 export type ImageRow = {
   address: string;
   enabled: boolean;
@@ -106,6 +113,27 @@ export type OperationRequest =
       operation: "switch_usb3";
     };
 
+export type PhysicalDisk = {
+  block_size: number;
+  id: string;
+  identity: string;
+  mountpoints: Array<string>;
+  name: string;
+  read_only: boolean;
+  removable: boolean;
+  size: number;
+  system: boolean;
+};
+
+export type PreparedDisk = {
+  disk: PhysicalDisk;
+  format: string;
+  image_bytes: number;
+  plan_id: string;
+  warnings: Array<string>;
+  write_bytes: number;
+};
+
 export type PreparedOperation = {
   device_id: string;
   needs_loader: boolean;
@@ -142,8 +170,11 @@ export type TaskState = "queued" | "running" | "completed" | "failed" | "cancell
 
 export type NativeContract = {
   device: DeviceDescriptor;
+  disk_event: DiskEvent;
   error: NativeError;
   operation_request: OperationRequest;
+  physical_disk: PhysicalDisk;
+  prepared_disk: PreparedDisk;
   prepared_operation: PreparedOperation;
   task_event: TaskEvent;
   task_snapshot: TaskSnapshot;

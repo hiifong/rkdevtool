@@ -23,9 +23,12 @@ const state = provideAppState();
 const { currentMessage, close: closeDialog } = provideAppDialog();
 const { activePage, connectionRequest, busy } = state;
 const AdbPage = defineAsyncComponent(() => import("../pages/AdbPage.vue"));
+const DiskPage = defineAsyncComponent(() => import("../pages/DiskPage.vue"));
 const adbVisited = ref(false);
+const diskVisited = ref(false);
 watch(activePage, (page) => {
   if (page === "adb") adbVisited.value = true;
+  if (page === "disk") diskVisited.value = true;
 });
 const canConnect = getClient().capabilities.connect;
 const { onDeviceChange, connectDevice } = useDevicePoll(undefined, state);
@@ -62,6 +65,8 @@ const pageTitle = computed(() => {
       return t("page.advanced");
     case "adb":
       return t("page.adb");
+    case "disk":
+      return t("page.disk");
   }
 });
 </script>
@@ -79,7 +84,10 @@ const pageTitle = computed(() => {
       >
         <div class="main-area">
           <PageHeader :title="pageTitle" data-workspace-fixed />
-          <WebUsbNotice v-if="canConnect && activePage !== 'adb'" data-workspace-fixed />
+          <WebUsbNotice
+            v-if="canConnect && activePage !== 'adb' && activePage !== 'disk'"
+            data-workspace-fixed
+          />
           <div
             class="page-content"
             :class="{
@@ -88,7 +96,9 @@ const pageTitle = computed(() => {
             }"
           >
             <div
-              v-if="canConnect && connectionRequest && activePage !== 'adb'"
+              v-if="
+                canConnect && connectionRequest && activePage !== 'adb' && activePage !== 'disk'
+              "
               class="connection-notice"
               role="status"
               data-workspace-fixed
@@ -101,6 +111,7 @@ const pageTitle = computed(() => {
             <DownloadPage v-if="activePage === 'download'" class="page-content__download" />
             <UpgradePage v-else-if="activePage === 'upgrade'" />
             <AdvancedPage v-else-if="activePage === 'advanced'" />
+            <DiskPage v-if="diskVisited && getClient().disk" v-show="activePage === 'disk'" />
             <AdbPage
               v-if="adbVisited && getClient().adb"
               v-show="activePage === 'adb'"

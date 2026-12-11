@@ -1,4 +1,5 @@
 mod adb;
+mod disk;
 mod state;
 
 use adb::{adb_cancel, adb_run, adb_save_screenshot, adb_terminal_input, AdbState};
@@ -272,6 +273,9 @@ pub fn run() {
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
             let state = DesktopState::new(NativeService::new(app.path().app_cache_dir()?));
+            app.manage(disk::DiskState::new(
+                app.path().app_cache_dir()?.join("disk-images"),
+            ));
             app.manage(AdbState::new(AdbService::new(
                 std::env::current_exe()?,
                 app.path().app_data_dir()?.join("adb"),
@@ -295,6 +299,10 @@ pub fn run() {
             native_run,
             parse_firmware,
             extract_firmware,
+            disk::disk_list,
+            disk::disk_prepare,
+            disk::disk_flash,
+            disk::disk_cancel,
             adb_run,
             adb_cancel,
             adb_save_screenshot,
@@ -313,6 +321,9 @@ pub fn run() {
                 // here also covers restarts, whose exit requests cannot be vetoed.
                 if let Some(adb) = app.try_state::<AdbState>() {
                     tauri::async_runtime::block_on(adb.shutdown());
+                }
+                if let Some(disk) = app.try_state::<disk::DiskState>() {
+                    disk.cancel_all();
                 }
             }
         });

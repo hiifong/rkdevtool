@@ -6,11 +6,20 @@
     "device": {
       "$ref": "#/$defs/DeviceDescriptor"
     },
+    "disk_event": {
+      "$ref": "#/$defs/DiskEvent"
+    },
     "error": {
       "$ref": "#/$defs/NativeError"
     },
     "operation_request": {
       "$ref": "#/$defs/OperationRequest"
+    },
+    "physical_disk": {
+      "$ref": "#/$defs/PhysicalDisk"
+    },
+    "prepared_disk": {
+      "$ref": "#/$defs/PreparedDisk"
     },
     "prepared_operation": {
       "$ref": "#/$defs/PreparedOperation"
@@ -28,7 +37,10 @@
     "task_snapshot",
     "task_event",
     "device",
-    "error"
+    "error",
+    "disk_event",
+    "physical_disk",
+    "prepared_disk"
   ],
   "$defs": {
     "DeviceDescriptor": {
@@ -59,6 +71,28 @@
         "partitions",
         "test"
       ]
+    },
+    "DiskEvent": {
+      "type": "object",
+      "properties": {
+        "completed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "total": {
+          "type": ["integer", "null"],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": ["stage", "completed", "message"]
     },
     "ImageRow": {
       "type": "object",
@@ -350,6 +384,89 @@
           "required": ["operation", "device_id"]
         }
       ]
+    },
+    "PhysicalDisk": {
+      "type": "object",
+      "properties": {
+        "block_size": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "id": {
+          "description": "Canonical whole-disk device path, never a partition or mount point.",
+          "type": "string"
+        },
+        "identity": {
+          "description": "Opaque media identity used to detect replacement since selection.",
+          "type": "string"
+        },
+        "mountpoints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "removable": {
+          "type": "boolean"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "system": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "size",
+        "block_size",
+        "removable",
+        "system",
+        "read_only",
+        "mountpoints",
+        "identity"
+      ]
+    },
+    "PreparedDisk": {
+      "type": "object",
+      "properties": {
+        "disk": {
+          "$ref": "#/$defs/PhysicalDisk"
+        },
+        "format": {
+          "type": "string"
+        },
+        "image_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "write_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": ["plan_id", "disk", "format", "image_bytes", "write_bytes", "warnings"]
     },
     "PreparedOperation": {
       "type": "object",

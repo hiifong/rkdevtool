@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createDesktopAdbClient } from "./adb";
+import { createDesktopDiskClient } from "./disk";
 import type {
   ActionParams,
   AppClient,
@@ -199,6 +200,7 @@ export function createDesktopClient(ipc: DesktopIpc = defaultIpc): AppClient {
   }
   return {
     adb: createDesktopAdbClient(ipc),
+    disk: createDesktopDiskClient(ipc),
     capabilities,
     connect: async () => {},
     getToolInfo: () => call<ToolInfo>("get_tool_info"),

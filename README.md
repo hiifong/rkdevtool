@@ -10,26 +10,27 @@ Firmware processing and every RockUSB operation run on a shared, pure Rust core,
 
 固件处理与所有 RockUSB 功能均由共享的纯 Rust 核心实现，提供桌面 GUI、CLI、WASM/WebUSB 网页版和流式 MCP 服务四种入口；桌面与网页界面共用 Vue 页面。
 
+Desktop and CLI also provide Disk Flasher for host-attached external disks, such as SD cards, eMMC modules connected through USB readers, and external SSDs. It accepts Rockchip `update.img`, whole-disk `.img` files such as Armbian, and compressed images. This host-disk feature is unavailable in the browser; WebUSB board flashing remains supported.
+
+桌面版与 CLI 还可将 Rockchip `update.img`、Armbian 等整盘 `.img` 及压缩镜像烧录到连接本机的外置磁盘，包括 SD 卡、通过 USB 读卡器接入的 eMMC 模块和外置 SSD 等存储设备。此本机磁盘功能暂不支持网页版，网页版的 WebUSB 开发板烧录不受影响。
+
 **[Official Website & Web App / 官网与网页版](https://rkdevtool.f.style)** · **[Download / 下载](https://github.com/hiifong/rkdevtool/releases)** · **[Illustrated Guide / 图文教程](https://rkdevtool.f.style/guide/)** · **[CLI](docs/cli.md)** · **[MCP](docs/mcp.md)**
 
-[English](#english) · [中文](#中文) · [WebUSB](docs/web.md) · [ADB](docs/adb.md) · [Architecture / 架构](docs/architecture.md) · [Agent setup / 智能体接入](docs/agents.md)
+[English](#english) · [中文](#中文) · [WebUSB](docs/web.md) · [Disk Flasher / 磁盘烧录](docs/disk.md) · [ADB](docs/adb.md) · [Architecture / 架构](docs/architecture.md) · [Agent setup / 智能体接入](docs/agents.md)
 
 ## Screenshots / 界面预览
 
-The current Web interface, with the same page layout as the desktop app. / 当前 Web 界面，桌面版共用同一页面布局。
+Current desktop interface with example files and devices. Web shares the Download, Upgrade, Advanced and ADB pages; Disk Flasher is available only in desktop and CLI.
+
+当前桌面界面，文件和设备使用示例数据。网页版共用下载镜像、升级固件、高级功能与 ADB 页面；磁盘烧录仅支持桌面版与 CLI。
 
 | Download Image / 下载镜像                                    | Upgrade Firmware / 升级固件                                      |
 | ------------------------------------------------------------ | ---------------------------------------------------------------- |
 | ![Download Image / 下载镜像](docs/images/download-image.jpg) | ![Upgrade Firmware / 升级固件](docs/images/upgrade-firmware.jpg) |
-| **Advanced / 高级功能**                                      | **ADB Tools / ADB 工具**                                         |
-| ![Advanced / 高级功能](docs/images/advanced.jpg)             | ![ADB Tools / ADB 工具](docs/images/adb.jpg)                     |
-
-<details>
-<summary>Dark theme / 深色主题</summary>
-
-![Dark theme / 深色主题](docs/images/dark-theme.jpg)
-
-</details>
+| **Advanced / 高级功能**                                      | **Disk Flasher / 磁盘烧录**                                      |
+| ![Advanced / 高级功能](docs/images/advanced.jpg)             | ![Disk Flasher / 磁盘烧录](docs/images/disk-flasher.jpg)         |
+| **ADB Tools / ADB 工具**                                     | **Dark theme / 深色主题**                                        |
+| ![ADB Tools / ADB 工具](docs/images/adb.jpg)                 | ![Dark theme / 深色主题](docs/images/dark-theme.jpg)             |
 
 ## English
 
@@ -55,9 +56,12 @@ Standalone archives are named `rkdevtool-cli_<version>_<target>.tar.gz` and cont
 | Download Image   | Download Loader and flash partition images by partition table or address; populate the form from the device's GPT / Rockchip parameter  |
 | Upgrade Firmware | Inspect and validate `update.img`, install its Loader IDBlock, and stream each partition through RockUSB                                |
 | Advanced         | Download Boot, extract firmware, read chip / Flash / Capability information, erase, export, reboot and switch storage                   |
+| Disk Flasher     | Desktop and CLI only: write Rockchip packages or raw/compressed disk images to a selected external disk, then read back and verify      |
 | ADB Tools        | Interactive terminal, remote files, upload/download, PNG screenshot preview and Android reboot targets; CLI commands are also available |
 
 Desktop and Web share device selection, live logs, progress, saved forms, and light / dark / system themes. Web firmware files stay in the browser and are read in bounded slices, including packages larger than 4 GiB. Directory extraction requires desktop or CLI; browser exports need a save-file picker. See [WebUSB capabilities](docs/web.md#available-capabilities) and [ADB requirements](docs/adb.md).
+
+**Disk Flasher** appears before ADB Tools in the desktop sidebar and uses a separate host-disk selection. It supports `.img.xz`, `.img.gz`, `.img.bz2`, `.img.zst`, and ZIP archives containing one `.img`. Choose an image and a target disk, then confirm overwriting the displayed target. The application prepares the image, requests system authorization when needed, writes it, and reads back the disk for verification. Rockchip packages are converted into an IDBlock/GPT/partition layout; they are not copied as a raw package. NAND-only firmware is rejected. See the [Disk Flasher guide](docs/disk.md) before overwriting a disk.
 
 RockUSB discovery, Loader/Boot transfer, firmware and image flashing, extraction, partition/device queries, erase/export, reset, Maskrom entry and storage switching are implemented in Rust. Serial clearing, secure-mode detection, Loader serial-log export and USB3 switching use the same backend. Availability depends on the board's ROM/Loader; secure-mode queries require Maskrom, and WebUSB cannot confirm negotiated USB speed.
 
@@ -165,9 +169,12 @@ Run `cargo test --workspace`, `npm test`, `npm run check:boundaries` and `npm ru
 | 下载镜像 | 下载 Loader，按分区表或地址烧录镜像；从设备 GPT / Rockchip parameter 填入分区表单       |
 | 升级固件 | 索引并校验 `update.img`，安装 Loader IDBlock，再通过 RockUSB 分块写入各分区             |
 | 高级功能 | 下载 Boot、解包固件、读取芯片 / Flash / Capability 信息，以及擦除、导出、重启和切换存储 |
+| 磁盘烧录 | 仅桌面版与 CLI：将 Rockchip 固件包、原始或压缩整盘镜像写入选定的外置磁盘，并回读校验    |
 | ADB 工具 | 交互式终端、远程文件浏览与上传下载、PNG 截图预览和 Android 重启操作；CLI 也提供对应命令 |
 
 桌面和网页共用设备选择、实时日志与进度、表单保存，以及浅色 / 深色 / 跟随系统主题。网页中的固件留在浏览器本地，按需分块读取，支持大于 4 GiB 的包。目录解包需要桌面版或 CLI，网页导出需要浏览器提供保存文件选择器。详见 [WebUSB 能力](docs/web.md#available-capabilities)和 [ADB 要求](docs/adb.md)。
+
+**磁盘烧录**位于桌面侧栏的 ADB 工具之前，单独选择本机磁盘，支持 `.img.xz`、`.img.gz`、`.img.bz2`、`.img.zst`，以及仅包含一个 `.img` 的 ZIP。选择镜像与目标磁盘，核对目标并确认覆盖后，应用会自动准备镜像、按需请求系统授权、写入并回读校验。Rockchip 固件包会转换为 IDBlock、GPT 和分区布局，不会将整个包直接写入盘头；仅适用于 NAND 的固件会被拒绝。覆盖前请阅读 [磁盘烧录说明](docs/disk.md)。
 
 设备发现、Loader / Boot 下载、固件与镜像烧录、解包、分区与设备信息读取、擦除与导出、重启、进入 Maskrom 和切换存储均由 Rust 实现。清空序列号、检测安全模式、导出 Loader 串口日志、请求切换 USB3 同样共用该后端。具体能力取决于开发板 ROM / Loader；检测安全模式需要 Maskrom，WebUSB 无法确认实际协商的 USB 速率。
 

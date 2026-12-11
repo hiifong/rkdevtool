@@ -42,6 +42,7 @@ const navItems = computed(() => [
   { id: "download" as const, label: t("nav.download") },
   { id: "upgrade" as const, label: t("nav.upgrade") },
   { id: "advanced" as const, label: t("nav.advanced") },
+  ...(getClient().disk ? [{ id: "disk" as const, label: t("nav.disk") }] : []),
   ...(getClient().adb ? [{ id: "adb" as const, label: t("nav.adb") }] : []),
 ]);
 
@@ -110,6 +111,10 @@ onMounted(async () => {
             v-else-if="item.id === 'upgrade'"
             d="M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M3 21v-5h5"
           />
+          <template v-else-if="item.id === 'disk'">
+            <rect x="4" y="3" width="16" height="18" rx="3" />
+            <path d="M4 15h16M8 18h.01M12 6v6m-2-2 2 2 2-2" />
+          </template>
           <path v-else-if="item.id === 'adb'" d="m5 7 5 5-5 5m8 0h6M3 3h18v18H3Z" />
           <template v-else>
             <path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10" />

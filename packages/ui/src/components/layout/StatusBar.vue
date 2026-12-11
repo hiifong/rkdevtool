@@ -14,6 +14,7 @@ const emit = defineEmits<{
 const { deviceState, devices, selectedDeviceId, deviceSelector, busy, activePage, adbDevice } =
   useAppState();
 const isAdb = computed(() => activePage.value === "adb");
+const isDisk = computed(() => activePage.value === "disk");
 const selectedMissing = computed(
   () =>
     selectedDeviceId.value !== null &&
@@ -24,6 +25,7 @@ const needsReselection = computed(() => canConnect && selectedMissing.value && !
 const { t } = useI18n();
 
 const statusLabel = computed(() => {
+  if (isDisk.value) return t("disk.hostStatus");
   if (isAdb.value) return t(adbDevice.value ? "adb.connected" : "adb.disconnected");
   if (needsReselection.value) return t("platform.reselectDevice");
   switch (deviceState.value) {
@@ -59,13 +61,26 @@ function onSelect(event: Event) {
 <template>
   <footer class="status-bar">
     <div class="status-bar__left">
-      <span class="status-bar__dot" :style="{ background: dotColor }" />
+      <svg
+        v-if="isDisk"
+        class="status-bar__disk-icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        aria-hidden="true"
+      >
+        <rect x="4" y="3" width="16" height="18" rx="3" />
+        <path d="M4 15h16M8 18h.01M12 6v6m-2-2 2 2 2-2" />
+      </svg>
+      <span v-else class="status-bar__dot" :style="{ background: dotColor }" />
       <span class="status-bar__text" :title="statusLabel">{{ statusLabel }}</span>
       <span v-if="busy" class="status-bar__busy">{{ t("status.busy") }}</span>
     </div>
     <ThemeSwitcher class="status-bar__theme" />
     <AppButton
-      v-if="canConnect && !isAdb"
+      v-if="canConnect && !isAdb && !isDisk"
       class="status-bar__connect"
       size="sm"
       :disabled="busy"
@@ -74,7 +89,7 @@ function onSelect(event: Event) {
       {{ t(needsReselection ? "platform.reconnect" : "platform.connect") }}
     </AppButton>
     <select
-      v-if="!isAdb"
+      v-if="!isAdb && !isDisk"
       class="status-bar__select"
       :value="selectedDeviceId ?? ''"
       :disabled="busy || devices.length === 0"
@@ -120,6 +135,13 @@ function onSelect(event: Event) {
   width: 10px;
   height: 10px;
   border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-bar__disk-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--color-primary);
   flex-shrink: 0;
 }
 

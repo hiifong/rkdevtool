@@ -66,6 +66,34 @@ including RKAF/RKFW fields that wrap beyond 4 GiB.
 WASM futures are local. No JavaScript object is given an unsafe `Send` impl.
 The core does not create an executor, sleep a thread or open a USB device.
 
+Host-attached disk flashing is a separate capability with independent target
+selection. The portable disk planner produces checked source, inline metadata
+and fill ranges for raw, sparse and Rockchip packages. Native adapters own
+compressed-image staging, physical-disk discovery, mount protection, exclusive
+handles and read-back verification. CLI and desktop share this service; the Web
+client does not expose it because browsers cannot open host raw block devices.
+Every physical-disk write requires OS authorization, and the GUI stays
+unprivileged. On macOS, the ordinary user process first unmounts the whole target
+with `diskutil` and rechecks its identity and capacity. It then invokes the system
+`authopen` utility to obtain the selected raw disk's file descriptor using exactly
+`O_RDWR | O_EXLOCK`, without creating or truncating a file. Source-image reading,
+Rust disk writing and read-back verification remain in that ordinary process.
+Linux and Windows use a short-lived privileged instance of the bundled executable,
+authorized through `pkexec` / Polkit or UAC and connected over an authenticated
+private task channel. No platform installs an additional background service.
+System/internal media, source-bearing media and changed targets are rejected
+before opening a writer.
+
+Disk preparation scans the source once to record its full SHA-256 and bounded
+1 MiB block digests. Writing checks each source block before using that same
+buffer, and records digests of the actual target ranges. Read-back verification
+hashes only the target disk, avoiding further whole-source scans. Linux/Windows
+workers additionally rebuild and bind the prepared source digest across the
+privilege boundary. macOS raw-disk synchronization uses
+`DKIOCSYNCHRONIZECACHE`. Linux follows `fsync` with `BLKFLSBUF` to invalidate
+the selected block device's page cache before read-back. A failed cache flush
+or invalidation prevents successful completion.
+
 ## Flash lifecycle
 
 ```text

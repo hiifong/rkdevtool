@@ -81,6 +81,74 @@ fn erase_consent_is_checked_before_usb_access() {
 }
 
 #[test]
+fn disk_overwrite_requires_consent_and_exact_confirmation_before_target_access() {
+    for arguments in [
+        vec![
+            "disk",
+            "write",
+            "missing.img",
+            "--disk",
+            "test-disk",
+            "--json",
+        ],
+        vec![
+            "dk",
+            "w",
+            "missing.img",
+            "--disk",
+            "test-disk",
+            "--yes",
+            "--confirm",
+            "other-disk",
+            "--json",
+        ],
+    ] {
+        let output = run(&arguments);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stderr.is_empty());
+        let value = json(&output);
+        assert_eq!(value["command"], "disk write");
+        assert_eq!(value["error"]["code"], "confirmation_required");
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing.img");
+    let output = run(&[
+        "disk",
+        "write",
+        missing.to_str().unwrap(),
+        "--disk",
+        "test-disk",
+        "--yes",
+        "--confirm",
+        "test-disk",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    assert_eq!(json(&output)["error"]["code"], "invalid_input");
+}
+
+#[test]
+fn disk_help_preserves_nested_canonical_names_and_target_namespace() {
+    let output = run(&["dk", "i", "--help"]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert!(String::from_utf8(output.stdout)
+        .unwrap()
+        .contains("disk inspect"));
+    let output = run(&["disk", "--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    for label in ["list (ls)", "inspect (i)", "write (w)"] {
+        assert!(help.contains(label));
+    }
+    let output = run(&["--device", "usb-board", "disk", "list", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    assert_eq!(json(&output)["error"]["code"], "invalid_input");
+}
+
+#[test]
 fn missing_input_is_an_operation_failure_with_json_output() {
     let directory = tempfile::tempdir().unwrap();
     let missing = directory.path().join("missing.img");

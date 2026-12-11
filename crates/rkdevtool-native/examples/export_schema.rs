@@ -1,3 +1,4 @@
+use rkdevtool_native::disk::{DiskEvent, PhysicalDisk, PreparedDisk};
 use rkdevtool_native::{
     DeviceDescriptor, NativeError, OperationRequest, PreparedOperation, TaskEvent, TaskSnapshot,
 };
@@ -12,6 +13,9 @@ struct Contract {
     task_event: TaskEvent,
     device: DeviceDescriptor,
     error: NativeError,
+    disk_event: DiskEvent,
+    physical_disk: PhysicalDisk,
+    prepared_disk: PreparedDisk,
 }
 
 fn main() {
