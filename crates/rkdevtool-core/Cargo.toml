@@ -14,8 +14,8 @@ rkdevtool-formats.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-rockusb.workspace = true
-rockfile.workspace = true
+rkdevtool-rockfile.workspace = true
+rkdevtool-rockusb.workspace = true
 sha2 = "0.10"
 
 [dev-dependencies]

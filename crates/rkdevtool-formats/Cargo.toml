@@ -13,7 +13,7 @@ description = "Portable Rockchip firmware formats and bounded random-access read
 async-trait.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-rockfile.workspace = true
+rkdevtool-rockfile.workspace = true
 
 [dev-dependencies]
 futures.workspace = true

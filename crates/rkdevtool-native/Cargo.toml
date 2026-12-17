@@ -12,8 +12,7 @@ description = "Native USB, files, device sessions and jobs for RKDevTool."
 [dependencies]
 rkdevtool-core.workspace = true
 rkdevtool-formats.workspace = true
-rockusb = { workspace = true, features = ["nusb", "windows-driver"] }
-rockfile.workspace = true
+rkdevtool-rockusb = { workspace = true, features = ["nusb", "windows-driver"] }
 nusb = { version = "0.2.1", features = ["tokio"] }
 async-trait.workspace = true
 futures.workspace = true

@@ -22,7 +22,7 @@ server.
 ## Build and run
 
 ```sh
-git submodule update --init --recursive vendor/rockchiprs
+git submodule update --init --recursive
 npm ci
 rustup target add wasm32-unknown-unknown
 cargo install wasm-pack --locked
@@ -61,8 +61,10 @@ Pages is used, choose its deployment source separately; pushes made with the
 workflow's `GITHUB_TOKEN` do not trigger another GitHub Actions workflow.
 
 The build job has read-only repository permission. Its checkout uses the
-repository's `CHECKOUT_TOKEN` secret to fetch the source and the `vendor/rockchiprs`
-submodule; that token must have read access to both repositories. Submodules are
+repository's `CHECKOUT_TOKEN` secret to fetch the source and all three private
+submodules. The token needs read access to the parent repository and to
+`hiifong/rkdevtool-rockfile`, `hiifong/rkdevtool-rockusb` and
+`hiifong/rkdevtool-rockusb-mock`. Submodules are
 fetched by `actions/checkout`, and its credentials are removed before build
 commands run. Only the deployment job uses `contents: write` and the default
 `GITHUB_TOKEN` to update the artifact branch; no additional deployment token

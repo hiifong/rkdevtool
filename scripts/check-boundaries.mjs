@@ -10,12 +10,15 @@ const cargo = (args) =>
 const metadata = JSON.parse(cargo(["metadata", "--locked", "--no-deps", "--format-version", "1"]));
 const allowed = {
   "rkdevtool-adb": [],
-  "rkdevtool-formats": [],
-  "rkdevtool-core": ["rkdevtool-formats"],
-  "rkdevtool-native": ["rkdevtool-core", "rkdevtool-formats"],
+  "rkdevtool-rockfile": [],
+  "rkdevtool-rockusb": [],
+  "rkdevtool-rockusb-mock": ["rkdevtool-rockusb"],
+  "rkdevtool-formats": ["rkdevtool-rockfile"],
+  "rkdevtool-core": ["rkdevtool-formats", "rkdevtool-rockfile", "rkdevtool-rockusb"],
+  "rkdevtool-native": ["rkdevtool-core", "rkdevtool-formats", "rkdevtool-rockusb"],
   "rkdevtool-cli": ["rkdevtool-native", "rkdevtool-adb"],
   "rkdevtool-tauri": ["rkdevtool-native", "rkdevtool-adb"],
-  "rkdevtool-wasm": ["rkdevtool-core", "rkdevtool-formats"],
+  "rkdevtool-wasm": ["rkdevtool-core", "rkdevtool-formats", "rkdevtool-rockusb"],
   "rkdevtool-mcp": ["rkdevtool-native"],
 };
 
@@ -33,7 +36,7 @@ for (const [name, dependencies] of Object.entries(allowed)) {
       fail(`${name} may not depend on ${dependency.name}`);
     }
     if (
-      ["rkdevtool-formats", "rkdevtool-core"].includes(name) &&
+      ["rkdevtool-rockfile", "rkdevtool-formats", "rkdevtool-core"].includes(name) &&
       /^(?:tauri(?:-|$)|tokio(?:-|$)|nusb$|rusb$|adb_client$|clap(?:_|$)|web-sys$|js-sys$|wasm-bindgen(?:-|$)|rkdevtool-native$|rkdevtool-adb$)/.test(
         dependency.name,
       )
@@ -126,5 +129,5 @@ for (const packageName of ["ui", "client"]) {
   }
 }
 console.log(
-  "Architecture boundaries passed: eight crates, browser dependency graph, and shared UI host isolation",
+  `Architecture boundaries passed: ${metadata.workspace_members.length} crates, browser dependency graph, and shared UI host isolation`,
 );

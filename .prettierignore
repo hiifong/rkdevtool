@@ -2,7 +2,9 @@ node_modules/
 target/
 dist/
 **/dist/
-vendor/
+crates/rkdevtool-rockfile/
+crates/rkdevtool-rockusb/
+crates/rkdevtool-rockusb-mock/
 apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/gen/
 apps/web/public/wasm/

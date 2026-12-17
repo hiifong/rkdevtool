@@ -9,9 +9,9 @@ use std::path::Path;
 use std::time::Duration;
 
 #[cfg(not(target_os = "windows"))]
-type UsbDevice = rockusb::nusb::Device;
+type UsbDevice = rkdevtool_rockusb::nusb::Device;
 #[cfg(target_os = "windows")]
-type UsbDevice = rockusb::windows::Device;
+type UsbDevice = rkdevtool_rockusb::windows::Device;
 
 struct Candidate {
     descriptor: DeviceDescriptor,
@@ -157,7 +157,7 @@ async fn candidates() -> Result<Vec<Candidate>> {
         .await
         .map(|devices| devices.collect())
         .unwrap_or_default();
-    let infos = rockusb::windows::devices_with_modes()
+    let infos = rkdevtool_rockusb::windows::devices_with_modes()
         .await
         .map_err(|error| {
             NativeError::new(

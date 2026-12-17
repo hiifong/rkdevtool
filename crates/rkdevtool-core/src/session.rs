@@ -3,7 +3,7 @@ use rkdevtool_formats::{
     self as formats, read_exact_at, read_region, FirmwareEntry, GptTables, SparseChunkKind,
     SparseHeader,
 };
-use rockfile::boot::{RkBootEntry, RkBootHeader, RkBootHeaderEntry};
+use rkdevtool_rockfile::boot::{RkBootEntry, RkBootHeader, RkBootHeaderEntry};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 

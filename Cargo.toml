@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/rkdevtool-rockfile",
+    "crates/rkdevtool-rockusb",
+    "crates/rkdevtool-rockusb-mock",
     "crates/rkdevtool-adb",
     "crates/rkdevtool-formats",
     "crates/rkdevtool-core",
@@ -11,7 +14,6 @@ members = [
     "apps/mcp",
 ]
 default-members = ["apps/cli"]
-exclude = ["vendor/rockchiprs"]
 
 [workspace.package]
 version = "0.17.0-beta4"
@@ -27,8 +29,8 @@ rkdevtool-adb = { path = "crates/rkdevtool-adb" }
 rkdevtool-formats = { path = "crates/rkdevtool-formats" }
 rkdevtool-core = { path = "crates/rkdevtool-core" }
 rkdevtool-native = { path = "crates/rkdevtool-native" }
-rockusb = { path = "vendor/rockchiprs/rockusb", default-features = false }
-rockfile = { path = "vendor/rockchiprs/rockfile" }
+rkdevtool-rockfile = { path = "crates/rkdevtool-rockfile" }
+rkdevtool-rockusb = { path = "crates/rkdevtool-rockusb", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

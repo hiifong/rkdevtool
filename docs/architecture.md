@@ -14,16 +14,19 @@ Protocol evidence, wire layouts and reconnect rules are documented in
 
 ## Packages
 
-| Package             | Responsibility                                                                                                      |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `rkdevtool-formats` | Bounded random-access sources, RKFW/RKAF indexing, Loader/IDBlock/ECC, parameter/GPT and Android sparse formats     |
-| `rkdevtool-core`    | Device sessions, complete preflight, source/target-bound flash plans, execution, cancellation and structured events |
-| `rkdevtool-native`  | OS USB transports, official Windows driver, files, cache, device locks and task services                            |
-| `rkdevtool-adb`     | Native direct-USB ADB, persistent authorization keys, bounded operation events and terminable worker services       |
-| `rkdevtool-cli`     | Arguments, short aliases, terminal/JSON/JSONL output and exit codes                                                 |
-| `rkdevtool-tauri`   | Desktop lifecycle, IPC, device snapshots and event forwarding                                                       |
-| `rkdevtool-wasm`    | WebUSB, browser file sources/sinks, local futures and JavaScript bindings                                           |
-| `rkdevtool-mcp`     | MCP tools, stdio and Streamable HTTP, progress, task access and execution policy                                    |
+| Package                  | Responsibility                                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `rkdevtool-rockfile`     | Rockchip boot file headers and Loader entries                                                                       |
+| `rkdevtool-rockusb`      | RockUSB protocol primitives with optional native USB transports                                                     |
+| `rkdevtool-rockusb-mock` | Simulated RockUSB device and transport for protocol tests                                                           |
+| `rkdevtool-formats`      | Bounded random-access sources, RKFW/RKAF indexing, Loader/IDBlock/ECC, parameter/GPT and Android sparse formats     |
+| `rkdevtool-core`         | Device sessions, complete preflight, source/target-bound flash plans, execution, cancellation and structured events |
+| `rkdevtool-native`       | OS USB transports, official Windows driver, files, cache, device locks and task services                            |
+| `rkdevtool-adb`          | Native direct-USB ADB, persistent authorization keys, bounded operation events and terminable worker services       |
+| `rkdevtool-cli`          | Arguments, short aliases, terminal/JSON/JSONL output and exit codes                                                 |
+| `rkdevtool-tauri`        | Desktop lifecycle, IPC, device snapshots and event forwarding                                                       |
+| `rkdevtool-wasm`         | WebUSB, browser file sources/sinks, local futures and JavaScript bindings                                           |
+| `rkdevtool-mcp`          | MCP tools, stdio and Streamable HTTP, progress, task access and execution policy                                    |
 
 The Rust dependency direction is:
 
@@ -34,9 +37,13 @@ CLI / Tauri -> adb -> adb_client (USB)
 Web UI -> browser ADB adapter -> WebUSB
 ```
 
-`rockusb` supplies the USB wire protocol, and `rockfile` supplies existing boot
-format primitives. Native and browser transports reuse the same protocol steps.
-Shared dependencies live under the repository-level `vendor/` directory.
+The three private Git submodules under `crates/` are workspace members. Their
+directory, repository and Cargo package names match. `rkdevtool-formats` and
+`rkdevtool-core` use `rkdevtool-rockfile`. Native and browser transports share
+`rkdevtool-rockusb`, but only the native adapter enables its native backends.
+`rkdevtool-rockusb-mock` is a development dependency of the protocol crate.
+Run `git submodule update --init --recursive` before using Cargo. When changing
+a submodule, push its commit before updating the parent repository's gitlink.
 
 ADB is an independent capability. Native hosts use `adb_client` with direct USB
 or an existing loopback ADB server, and isolate blocking operations in a child
@@ -179,9 +186,9 @@ Native IPC types generate `schemas/native.schema.json` and
 
 Run `npm run format` before committing and `npm run format:check` to verify the
 same rules used in CI. Prettier formats Vue, TypeScript, JavaScript, JSON, YAML
-and Markdown; rustfmt formats the eight workspace crates. Generated contracts
-use the same Prettier configuration. Submodules, build output and local scratch
-files are excluded.
+and Markdown outside submodules; rustfmt formats all workspace crates, including
+the three submodules. Generated contracts use the same Prettier configuration.
+Build output and local scratch files are excluded.
 
 UI translations use vue-i18n with one composer per application. Both host entry
 points install the shared plugin; the selected language is persisted locally.

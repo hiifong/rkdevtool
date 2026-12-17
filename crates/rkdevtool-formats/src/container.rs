@@ -122,8 +122,10 @@ pub async fn inspect(source: &mut (impl ByteSource + ?Sized)) -> Result<Firmware
         _ => {
             let boot = read_region(source, 0, size.min(102), 102).await?;
             let valid = boot.len() == 102
-                && rockfile::boot::RkBootHeader::from_bytes(boot.as_slice().try_into().unwrap())
-                    .is_some();
+                && rkdevtool_rockfile::boot::RkBootHeader::from_bytes(
+                    boot.as_slice().try_into().unwrap(),
+                )
+                .is_some();
             if !valid {
                 return Err(Error::new(
                     "Unsupported firmware format (RKFW, RKAF or Rockchip Loader required)",

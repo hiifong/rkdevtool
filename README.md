@@ -120,9 +120,10 @@ Use the exact device ID returned by discovery. `--dry-run` prepares without down
 
 Requirements: [Rust](https://rustup.rs/) **1.94+**, [Node.js](https://nodejs.org/) **22.19+** for GUI/web, and [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for desktop only. CLI/MCP do not require Node or WebKit to build.
 
+Source builds require read access to three private Git submodules under `crates/`: `rkdevtool-rockfile`, `rkdevtool-rockusb` and `rkdevtool-rockusb-mock`. Initialize them before running Cargo.
+
 ```sh
-# The protocol repository is the only required submodule.
-git submodule update --init --recursive vendor/rockchiprs
+git submodule update --init --recursive
 npm ci
 npm run tauri dev
 
@@ -141,7 +142,7 @@ npm run dev:web
 
 Linux desktop builds additionally need `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`. Desktop bundles are written to `target/release/bundle/` or `target/<triple>/release/bundle/`. `npm run build:web` produces `apps/web/dist`.
 
-The application does not launch or bundle official `upgrade_tool` binaries, and their submodule has been removed. Only `vendor/rockchiprs` is required. Eight Rust crates separate formats, portable core, native services, ADB and the CLI/Tauri/WASM/MCP adapters. The shared frontend is Vue 3 + TypeScript + Vite + vue-i18n. [Architecture and package map →](docs/architecture.md)
+The Rust workspace separates the RockUSB protocol and transports, firmware formats, portable core, native services, ADB and CLI/Tauri/WASM/MCP adapters. RKDevTool does not launch or bundle official `upgrade_tool` binaries. The shared frontend uses Vue 3 + TypeScript + Vite + vue-i18n. [Architecture and package map →](docs/architecture.md)
 
 Run `cargo test --workspace`, `npm test`, `npm run check:boundaries` and `npm run check:contracts`. For WASM, run `npm run build:wasm` before `npm run test:wasm`. Automated USB tests use simulated devices; hardware flashing and system boot require separate validation.
 
@@ -231,9 +232,10 @@ rkdevtool-mcp --transport stdio
 
 需要 [Rust](https://rustup.rs/) **1.94+**；GUI / 网页前端需要 [Node.js](https://nodejs.org/) **22.19+**，桌面端还需要 [Tauri 前置依赖](https://v2.tauri.app/start/prerequisites/)。仅构建 CLI/MCP 不需要 Node 或 WebKit。
 
+源码构建需要对 `crates/` 下的三个私有 Git 子模块拥有读取权限：`rkdevtool-rockfile`、`rkdevtool-rockusb` 和 `rkdevtool-rockusb-mock`。请先初始化子模块，再运行 Cargo。
+
 ```sh
-# 唯一需要初始化的子模块是协议仓库。
-git submodule update --init --recursive vendor/rockchiprs
+git submodule update --init --recursive
 npm ci
 npm run tauri dev
 
@@ -252,7 +254,7 @@ npm run dev:web
 
 Linux 桌面构建还需要 `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`。桌面产物位于 `target/release/bundle/` 或 `target/<triple>/release/bundle/`；`npm run build:web` 生成 `apps/web/dist`。
 
-应用不调用、不内置官方 `upgrade_tool` 二进制，其子模块已移除；只需 `vendor/rockchiprs`。八个 Rust crate 分离格式解析、可移植核心、原生服务、ADB 与 CLI/Tauri/WASM/MCP 适配器。共享前端使用 Vue 3 + TypeScript + Vite + vue-i18n。[架构与工程结构 →](docs/architecture.md)
+Rust 工作区分离了 RockUSB 协议与传输、固件格式解析、可移植核心、原生服务、ADB 和 CLI/Tauri/WASM/MCP 适配器。应用不调用、不内置官方 `upgrade_tool` 二进制。共享前端使用 Vue 3 + TypeScript + Vite + vue-i18n。[架构与工程结构 →](docs/architecture.md)
 
 验证命令为 `cargo test --workspace`、`npm test`、`npm run check:boundaries` 和 `npm run check:contracts`。WASM 先执行 `npm run build:wasm`，再运行 `npm run test:wasm`。自动 USB 测试使用模拟设备；真实烧录与系统启动需要另行验证。
 

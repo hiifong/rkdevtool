@@ -1,4 +1,4 @@
-use rockfile::boot::{RkBootEntry, RkBootHeader, RkBootHeaderBytes, RkBootHeaderEntry};
+use rkdevtool_rockfile::boot::{RkBootEntry, RkBootHeader, RkBootHeaderBytes, RkBootHeaderEntry};
 const SECTOR_SIZE: usize = 512;
 const IDBLOCK_ALIGNMENT: usize = 2048;
 const NAND_RAW_SECTOR_SIZE: usize = 528;

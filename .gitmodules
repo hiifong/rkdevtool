@@ -1,3 +1,9 @@
-[submodule "src-tauri/vendor/rockchiprs"]
-	path = vendor/rockchiprs
-	url = https://github.com/hiifong/rockchiprs.git
+[submodule "crates/rkdevtool-rockfile"]
+	path = crates/rkdevtool-rockfile
+	url = https://github.com/hiifong/rkdevtool-rockfile.git
+[submodule "crates/rkdevtool-rockusb"]
+	path = crates/rkdevtool-rockusb
+	url = https://github.com/hiifong/rkdevtool-rockusb.git
+[submodule "crates/rkdevtool-rockusb-mock"]
+	path = crates/rkdevtool-rockusb-mock
+	url = https://github.com/hiifong/rkdevtool-rockusb-mock.git

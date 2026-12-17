@@ -9,6 +9,8 @@ pub use error::{Error, ErrorCode, Result};
 pub use events::{EventSink, OperationEvent};
 pub use ports::{ByteSink, DeviceIo};
 pub use rkdevtool_formats::{ByteSource, MemorySource, PlatformBound};
-pub use rockusb::protocol::{Capability, ChipInfo, FlashId, FlashInfo, ResetOpcode, StorageIndex};
+pub use rkdevtool_rockusb::protocol::{
+    Capability, ChipInfo, FlashId, FlashInfo, ResetOpcode, StorageIndex,
+};
 pub use session::{validate_loader, DeviceSession, ValidatedFlashPlan};
 pub use types::*;

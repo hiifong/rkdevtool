@@ -10,7 +10,7 @@ use rkdevtool_core::{
     Capability, ChipInfo, DeviceIo, Error, ErrorCode, FlashId, FlashInfo, ResetOpcode, Result,
     StorageIndex,
 };
-use rockusb::operation::{self, OperationSteps, UsbStep};
+use rkdevtool_rockusb::operation::{self, OperationSteps, UsbStep};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
