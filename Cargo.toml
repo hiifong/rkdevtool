@@ -16,7 +16,7 @@ members = [
 default-members = ["apps/cli"]
 
 [workspace.package]
-version = "0.17.0-beta4"
+version = "0.17.0-beta5"
 edition = "2021"
 authors = ["hiifong <f@f.style>"]
 repository = "https://github.com/hiifong/rkdevtool"
