@@ -1,7 +1,10 @@
-use crate::*;
+use crate::{
+    idblock::DirectIdBlock,
+    media::{image_erases, image_target, partition_limit, EraseRange},
+    *,
+};
 use rkdevtool_formats::{
-    self as formats, read_exact_at, read_region, FirmwareEntry, GptTables, SparseChunkKind,
-    SparseHeader,
+    self as formats, read_exact_at, read_region, GptTables, SparseChunkKind, SparseHeader,
 };
 use rkdevtool_rockfile::boot::{RkBootEntry, RkBootHeader, RkBootHeaderEntry};
 use sha2::{Digest, Sha256};
@@ -25,7 +28,76 @@ struct SparseExtent {
 struct ImagePlan {
     summary: PlannedImage,
     extents: Option<Vec<SparseExtent>>,
-    erase: Option<(u32, u32)>,
+    erases: Vec<EraseRange>,
+}
+
+impl ImagePlan {
+    async fn prepare_erases(
+        &mut self,
+        source: &mut dyn ByteSource,
+        storage: StorageIndex,
+        geometry: FlashGeometry,
+    ) -> Result<()> {
+        self.erases = image_erases(
+            source,
+            &self.summary,
+            storage,
+            geometry.erase_block,
+            geometry.page,
+        )
+        .await?;
+        self.summary.erase_ranges = self
+            .erases
+            .iter()
+            .map(|range| {
+                let (start, count, unit) = match *range {
+                    EraseRange::NandBlocks { start, count } => {
+                        (start, count, u64::from(geometry.erase_block))
+                    }
+                    EraseRange::Lba { start, count, .. } => (start, count, 1),
+                };
+                SectorRange {
+                    start_sector: u64::from(start) * unit,
+                    sector_count: u64::from(count) * unit,
+                }
+            })
+            .collect();
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+enum IdBlock {
+    Direct(DirectIdBlock),
+    RawNand(Vec<u8>),
+}
+
+/// RockUSB FlashInfo distinguishes NAND page geometry (byte 6) from
+/// logical blocks (byte 9, encoded as 200 + number of 512-byte sectors).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FlashGeometry {
+    sectors: u32,
+    erase_block: u32,
+    page: u8,
+    logical_block: u32,
+}
+
+impl From<FlashInfo> for FlashGeometry {
+    fn from(info: FlashInfo) -> Self {
+        Self {
+            sectors: info.sectors(),
+            erase_block: u32::from(info.block_size_sectors()),
+            page: info.inner()[6],
+            logical_block: u32::from(info.inner()[9].saturating_sub(200).max(1)),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ParameterPlan {
+    partitions: Vec<Partition>,
+    /// Shared by all legacy slots. GPT uses the standard primary/backup writer.
+    legacy_record: Option<Vec<u8>>,
 }
 
 /// Only a completed preflight can construct this type. It binds source, target, and geometry.
@@ -35,15 +107,21 @@ pub struct ValidatedFlashPlan {
     source_target: Option<String>,
     images: Vec<ImagePlan>,
     gpt: Option<GptTables>,
-    idblock: Option<Vec<u8>>,
+    idblock: Option<IdBlock>,
+    chip_code: Option<u32>,
+    capabilities: Option<Capability>,
     storage: StorageIndex,
-    sectors: u32,
-    block_size: u32,
-    raw_nand: bool,
+    geometry: FlashGeometry,
+    /// Only standalone parameter plans can provide a layout to later batch rows.
+    table: Option<ParameterPlan>,
+    expected_partition: Option<String>,
 }
 impl ValidatedFlashPlan {
     pub fn summary(&self) -> &FlashPlanSummary {
         &self.summary
+    }
+    pub fn is_parameter(&self) -> bool {
+        self.table.is_some()
     }
 }
 
@@ -53,6 +131,7 @@ pub struct DeviceSession<D: DeviceIo> {
     device: D,
     events: Box<dyn EventSink>,
     cancellation: CancellationToken,
+    next_guid: fn() -> std::result::Result<[u8; 16], String>,
     sequence: u64,
 }
 
@@ -63,8 +142,16 @@ impl<D: DeviceIo> DeviceSession<D> {
             device,
             events: Box::new(|_| {}),
             cancellation: CancellationToken::default(),
+            next_guid: formats::default_gpt_guid,
             sequence: 0,
         }
+    }
+    pub fn with_gpt_guid_provider(
+        mut self,
+        provider: fn() -> std::result::Result<[u8; 16], String>,
+    ) -> Self {
+        self.next_guid = provider;
+        self
     }
     pub fn with_events(mut self, events: impl EventSink + 'static) -> Self {
         self.events = Box::new(events);
@@ -282,117 +369,195 @@ impl<D: DeviceIo> DeviceSession<D> {
     }
 
     pub async fn partitions(&mut self) -> Result<Vec<Partition>> {
-        if let Ok(header) = self.read_sectors(1, 1).await {
-            if header.starts_with(b"EFI PART") {
-                let size = u32::from_le_bytes(header[12..16].try_into().unwrap());
-                let start = u64::from_le_bytes(header[72..80].try_into().unwrap());
-                let count = u32::from_le_bytes(header[80..84].try_into().unwrap());
-                let stride = u32::from_le_bytes(header[84..88].try_into().unwrap());
-                if !(92..=512).contains(&size)
-                    || count == 0
-                    || count > 4096
-                    || !(128..=4096).contains(&stride)
-                {
-                    return Err(Error::invalid("Unsupported GPT entry layout"));
-                }
-                let length = u64::from(count) * u64::from(stride);
-                if length > 16 * 1024 * 1024 {
-                    return Err(Error::invalid("GPT entries exceed metadata limit"));
-                }
-                let entries = self
-                    .read_sectors(
-                        u32::try_from(start)
-                            .map_err(|_| Error::invalid("GPT LBA exceeds protocol range"))?,
-                        length.div_ceil(512) as u32,
-                    )
-                    .await?;
-                let mut partitions = Vec::new();
-                for entry in entries.chunks_exact(stride as usize).take(count as usize) {
-                    if entry[..16].iter().all(|byte| *byte == 0) {
-                        continue;
-                    }
-                    let first = u64::from_le_bytes(entry[32..40].try_into().unwrap());
-                    let last = u64::from_le_bytes(entry[40..48].try_into().unwrap());
-                    if last < first {
-                        return Err(Error::invalid("GPT partition has reversed sector range"));
-                    }
-                    let name: Vec<u16> = entry[56..128]
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|word| u16::from_le_bytes(*word))
-                        .take_while(|word| *word != 0)
-                        .collect();
-                    partitions.push(Partition {
-                        name: String::from_utf16_lossy(&name),
-                        start_sector: first,
-                        sector_count: Some(last - first + 1),
-                    });
-                }
-                return Ok(partitions);
-            }
+        let geometry = self.device.flash_info().await.ok().map(FlashGeometry::from);
+        self.read_partitions(geometry).await
+    }
+
+    /// A mutation must have a known capacity and a unique partition. Never
+    /// treat an unspecified length as permission to erase later partitions.
+    pub async fn partition_range(&mut self, name: &str) -> Result<SectorRange> {
+        let info = self.device.flash_info().await?;
+        let parts = self.read_partitions(Some(info.into())).await?;
+        let (start_sector, sector_count) =
+            named_partition(&parts, name, u64::from(info.sectors()))?;
+        Ok(SectorRange {
+            start_sector,
+            sector_count,
+        })
+    }
+
+    async fn read_partitions(&mut self, geometry: Option<FlashGeometry>) -> Result<Vec<Partition>> {
+        let factor = geometry.map_or(1, |info| info.logical_block);
+        if !matches!(factor, 1 | 2 | 4 | 8) {
+            return Err(Error::invalid("Unsupported GPT logical block size"));
         }
-        if let Ok(data) = self.read_sectors(0x2000, 512).await {
-            if data.starts_with(b"PARM") {
-                if let Some(partitions) = formats::parse_parameter_partitions(&data)? {
-                    return Ok(partitions
-                        .into_iter()
-                        .map(|part| Partition {
-                            name: part.name,
-                            start_sector: part.start_sector,
-                            sector_count: part.sector_count,
-                        })
-                        .collect());
-                }
+        let capacity = u64::from(geometry.map_or(u32::MAX, |info| info.sectors));
+        let sector = |block: u64| {
+            block
+                .checked_mul(u64::from(factor))
+                .filter(|s| *s <= capacity)
+                .ok_or_else(|| Error::invalid("GPT LBA exceeds flash capacity"))
+        };
+        // A failed read is not evidence that GPT is absent. In particular a
+        // reused disk may still have a valid but obsolete PARM at LBA 0x2000.
+        if capacity < 2 * u64::from(factor) {
+            return Err(Error::invalid(
+                "Storage is too small to probe its partition table",
+            ));
+        }
+        let mut header = self.read_sectors(factor, factor).await?;
+        if header.starts_with(b"EFI PART") {
+            let size = u32::from_le_bytes(header[12..16].try_into().unwrap());
+            let start = u64::from_le_bytes(header[72..80].try_into().unwrap());
+            let count = u32::from_le_bytes(header[80..84].try_into().unwrap());
+            let stride = u32::from_le_bytes(header[84..88].try_into().unwrap());
+            if !(92..=512 * factor).contains(&size)
+                || count == 0
+                || count > 4096
+                || !(128..=4096).contains(&stride)
+            {
+                return Err(Error::invalid("Unsupported GPT entry layout"));
             }
+            let crc = u32::from_le_bytes(header[16..20].try_into().unwrap());
+            header[16..20].fill(0);
+            if formats::crc32(&header[..size as usize]) != crc {
+                return Err(Error::invalid("GPT header CRC mismatch"));
+            }
+            let length = u64::from(count) * u64::from(stride);
+            if length > 16 * 1024 * 1024 {
+                return Err(Error::invalid("GPT entries exceed metadata limit"));
+            }
+            let start_sector = sector(start)?;
+            let blocks = length.div_ceil(512 * u64::from(factor));
+            let length_sectors = blocks * u64::from(factor);
+            let current = u64::from_le_bytes(header[24..32].try_into().unwrap());
+            let backup = u64::from_le_bytes(header[32..40].try_into().unwrap());
+            let first_usable = u64::from_le_bytes(header[40..48].try_into().unwrap());
+            let last_usable = u64::from_le_bytes(header[48..56].try_into().unwrap());
+            if current != 1
+                || start < 2
+                || start + blocks > first_usable
+                || first_usable > last_usable
+                || last_usable >= backup.saturating_sub(blocks)
+                || backup >= capacity / u64::from(factor)
+            {
+                return Err(Error::invalid(
+                    "GPT metadata or usable range is outside flash",
+                ));
+            }
+            let entries = self
+                .read_sectors(start_sector as u32, length_sectors as u32)
+                .await?;
+            if formats::crc32(&entries[..length as usize])
+                != u32::from_le_bytes(header[88..92].try_into().unwrap())
+            {
+                return Err(Error::invalid("GPT partition array CRC mismatch"));
+            }
+            let mut partitions = Vec::new();
+            for entry in entries.chunks_exact(stride as usize).take(count as usize) {
+                if entry[..16].iter().all(|byte| *byte == 0) {
+                    continue;
+                }
+                let first = u64::from_le_bytes(entry[32..40].try_into().unwrap());
+                let last = u64::from_le_bytes(entry[40..48].try_into().unwrap());
+                if last < first || first < first_usable || last > last_usable {
+                    return Err(Error::invalid("GPT partition is outside the usable range"));
+                }
+                let name: Vec<u16> = entry[56..128]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|word| u16::from_le_bytes(*word))
+                    .take_while(|word| *word != 0)
+                    .collect();
+                let start_sector = sector(first)?;
+                let end = sector(
+                    last.checked_add(1)
+                        .ok_or_else(|| Error::invalid("GPT partition end overflows"))?,
+                )?;
+                partitions.push(Partition {
+                    name: String::from_utf16_lossy(&name),
+                    start_sector,
+                    sector_count: Some(end - start_sector),
+                });
+            }
+            media::validate_partition_ranges(
+                partitions.iter().map(|p| (p.start_sector, p.sector_count)),
+                capacity,
+            )?;
+            return Ok(partitions);
         }
         // Some boards store a CRC-protected U-Boot environment at LBA 0
         // instead of GPT/PARM. Probe bounded, complete environment images.
-        if let Ok(data) = self.read_sectors(0, 512).await {
-            for length in [4, 8, 16, 32, 64, 128, 256].map(|kib| kib * 1024) {
-                if let Some(partitions) = formats::parse_uboot_env_partitions(&data[..length])? {
-                    let sectors = u64::from(self.device.flash_info().await?.sectors());
-                    for partition in &partitions {
-                        let end = partition
-                            .sector_count
-                            .and_then(|count| partition.start_sector.checked_add(count))
-                            .unwrap_or(sectors);
-                        if partition.start_sector >= sectors || end > sectors {
-                            return Err(Error::invalid(format!(
-                                "U-Boot env partition {} is outside flash",
-                                partition.name
-                            )));
-                        }
+        let data = self.read_sectors(0, capacity.min(512) as u32).await?;
+        if data[510..512] == [0x55, 0xaa]
+            && data[446..510]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .any(|entry| entry[4] == 0xee)
+        {
+            return Err(Error::invalid(
+                "Protective MBR found but the GPT header is missing or damaged",
+            ));
+        }
+        for length in [4, 8, 16, 32, 64, 128, 256].map(|kib| kib * 1024) {
+            if length > data.len() {
+                break;
+            }
+            if let Some(partitions) = formats::parse_uboot_env_partitions(&data[..length])? {
+                let sectors = match geometry {
+                    Some(info) => u64::from(info.sectors),
+                    None => u64::from(self.device.flash_info().await?.sectors()),
+                };
+                for partition in &partitions {
+                    let end = partition
+                        .sector_count
+                        .and_then(|count| partition.start_sector.checked_add(count))
+                        .unwrap_or(sectors);
+                    if partition.start_sector >= sectors || end > sectors {
+                        return Err(Error::invalid(format!(
+                            "U-Boot env partition {} is outside flash",
+                            partition.name
+                        )));
                     }
-                    return Ok(partitions
-                        .into_iter()
-                        .map(|part| Partition {
-                            name: part.name,
-                            start_sector: part.start_sector,
-                            sector_count: part.sector_count,
-                        })
-                        .collect());
+                }
+                return Ok(partitions
+                    .into_iter()
+                    .map(|part| Partition {
+                        name: part.name,
+                        start_sector: part.start_sector,
+                        sector_count: part.sector_count,
+                    })
+                    .collect());
+            }
+        }
+        if data.starts_with(b"PARM") && !self.device.capability().await?.first_4m_access() {
+            if let Some(parts) = read_parameter(&data, 0, capacity)? {
+                return Ok(parts);
+            }
+        }
+        if capacity > u64::from(LEGACY_BASE) {
+            let count = (capacity - u64::from(LEGACY_BASE)).min(512) as u32;
+            let data = self.read_sectors(LEGACY_BASE, count).await?;
+            if data.starts_with(b"PARM") {
+                let base = legacy_base(self.device.capability().await?);
+                if let Some(parts) = read_parameter(&data, base, capacity)? {
+                    return Ok(parts);
                 }
             }
         }
         // Unmarked legacy text may overlap env data. Only try it after a
         // complete, checksum-validated environment has had priority, and
         // require a CMDLINE record so damaged env data cannot bypass its CRC.
-        if let Ok(data) = self.read_sectors(0x20, 128).await {
-            let is_parameter = String::from_utf8_lossy(&data)
+        if let Some(data) = data.get(0x20 * SECTOR..(0xa0 * SECTOR).min(data.len())) {
+            let is_parameter = String::from_utf8_lossy(data)
                 .split(['\0', '\n', '\r'])
                 .filter_map(|line| line.split_once(':'))
                 .any(|(key, _)| key.trim() == "CMDLINE");
             if is_parameter {
-                if let Some(partitions) = formats::parse_parameter_partitions(&data)? {
-                    return Ok(partitions
-                        .into_iter()
-                        .map(|part| Partition {
-                            name: part.name,
-                            start_sector: part.start_sector,
-                            sector_count: part.sector_count,
-                        })
-                        .collect());
+                if let Some(parts) = read_parameter(data, 0, capacity)? {
+                    return Ok(parts);
                 }
             }
         }
@@ -419,8 +584,7 @@ impl<D: DeviceIo> DeviceSession<D> {
     pub async fn download_loader(&mut self, source: &mut dyn ByteSource) -> Result<()> {
         self.check_cancelled()?;
         let bytes = read_region(source, 0, source.len(), LOADER_LIMIT).await?;
-        validate_loader(&bytes)?;
-        let header = loader_header(&bytes)?;
+        let header = checked_ram_loader(&bytes)?;
         for (table, area) in [(header.entry_471, 0x471), (header.entry_472, 0x472)] {
             self.download_boot_entries(&bytes, table, area).await?;
         }
@@ -533,6 +697,26 @@ impl<D: DeviceIo> DeviceSession<D> {
         Ok(())
     }
 
+    /// Check a firmware's wire ID before leaving a working Loader or writing flash.
+    pub async fn check_chip(&mut self, expected: Option<u32>) -> Result<()> {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let chip = self.device.chip_info().await?;
+        let actual = u32::from_le_bytes(
+            *chip
+                .inner()
+                .first_chunk()
+                .ok_or_else(|| Error::invalid("Short device chip information"))?,
+        );
+        if !formats::container::chip_codes_match(expected, actual) {
+            return Err(Error::invalid(format!(
+                "Chip mismatch: firmware {expected:#010x}, device {actual:#010x}"
+            )));
+        }
+        Ok(())
+    }
+
     pub async fn prepare_flash(
         &mut self,
         source: &mut dyn ByteSource,
@@ -546,7 +730,6 @@ impl<D: DeviceIo> DeviceSession<D> {
             None,
             "Validating firmware images and flash ranges",
         );
-        let index = formats::inspect(source).await?;
         let info = self.device.flash_info().await.map_err(|error| {
             Error::new(
                 ErrorCode::NeedsLoader,
@@ -557,10 +740,30 @@ impl<D: DeviceIo> DeviceSession<D> {
             return Err(Error::invalid("Flash reports zero sectors"));
         }
         let storage = self.device.storage().await?;
+        let mut index =
+            formats::inspect_for_storage(source, Some(firmware_storage_mask(storage))).await?;
         let raw_nand = is_raw_nand(storage);
+        self.check_chip(index.chip_code).await?;
         let mut gpt = None;
         let mut partitions = Vec::new();
-        if let Some(entry) = index.entries.iter().find(|entry| is_parameter(entry)) {
+        let parameter = media::parameter_entry(&index.entries)?;
+        let env = index
+            .entries
+            .iter()
+            .find(|e| e.name == "env" && e.flash_offset_sectors == Some(0));
+        let env_layout = env.is_some();
+        let capabilities = if parameter.is_some() || env_layout || index.loader.is_some() {
+            Some(self.device.capability().await?)
+        } else {
+            None
+        };
+        let direct = capabilities.is_some_and(|c| c.direct_lba());
+        if let Some(entry) = env {
+            if parameter.is_some() || !direct {
+                return Err(Error::invalid(
+                    "An env layout at LBA 0 requires Direct LBA and no parameter table",
+                ));
+            }
             let bytes = read_region(
                 source,
                 entry.source_offset,
@@ -568,77 +771,131 @@ impl<D: DeviceIo> DeviceSession<D> {
                 METADATA_LIMIT,
             )
             .await?;
-            partitions = formats::parse_parameter_partitions(&bytes)?.unwrap_or_default();
-            if formats::parse_gpt_parameter(&bytes)?.is_some() {
-                gpt = Some(formats::build_gpt_tables(&partitions, info.sectors())?);
+            partitions = formats::parse_uboot_env_partitions(&bytes)?.ok_or_else(|| {
+                Error::invalid("Invalid U-Boot env checksum or missing partition table at LBA 0")
+            })?;
+        } else if let Some(entry) = parameter {
+            let bytes = read_region(
+                source,
+                entry.source_offset,
+                entry.source_length,
+                METADATA_LIMIT,
+            )
+            .await?;
+            let layout = formats::parse_parameter_layout(&bytes)?
+                .ok_or_else(|| Error::invalid("Rockchip parameter contains no partition layout"))?;
+            partitions = layout.partitions;
+            if layout.gpt {
+                if !direct {
+                    return Err(Error::invalid(
+                        "GPT requires a Loader with Direct LBA support",
+                    ));
+                }
+                gpt = Some(formats::build_gpt_with_guids(
+                    &partitions,
+                    info.sectors(),
+                    FlashGeometry::from(info).logical_block,
+                    self.next_guid,
+                )?);
             }
+            // Only legacy parameter packages contain addresses relative to the
+            // end of the Loader area. Translate both tables exactly once.
+            if gpt.is_none() {
+                let base = capabilities.map_or(0, legacy_base);
+                for start in index
+                    .entries
+                    .iter_mut()
+                    .filter_map(|e| e.flash_offset_sectors.as_mut())
+                    .chain(partitions.iter_mut().map(|p| &mut p.start_sector))
+                {
+                    *start = start
+                        .checked_add(base)
+                        .ok_or_else(|| Error::invalid("Legacy partition offset overflows"))?;
+                }
+            }
+        }
+        if gpt.is_none() {
+            media::validate_partition_ranges(
+                partitions.iter().map(|p| (p.start_sector, p.sector_count)),
+                u64::from(info.sectors()),
+            )?;
         }
         let mut images = Vec::new();
         let mut warnings = Vec::new();
+        if index.info.format == "SSFW" {
+            let message = format!(
+                "SSFW: only the selected {} firmware will be written; other media will not be changed",
+                storage_name(storage)
+            );
+            self.event("prepare", None, 0, None, &message);
+            warnings.push(message);
+        }
         let mut packaged_idblock = false;
         for entry in index
             .entries
             .iter()
             .filter(|entry| entry.flash_offset_sectors.is_some())
         {
-            let name = entry.name.clone();
-            let partition = partitions
-                .iter()
-                .find(|partition| partition.name.eq_ignore_ascii_case(&name));
-            let start = if is_parameter(entry) {
-                0x2000
-            } else {
-                partition
-                    .map(|part| part.start_sector)
-                    .unwrap_or(entry.flash_offset_sectors.unwrap())
-            };
-            if gpt.is_some() && is_parameter(entry) {
-                let end = start
-                    .checked_add(entry.source_length.div_ceil(512))
-                    .ok_or_else(|| Error::invalid("Parameter compatibility range overflows"))?;
-                if let Some(conflict) = partitions.iter().find(|part| {
-                    let end_partition = part
-                        .sector_count
-                        .and_then(|count| part.start_sector.checked_add(count))
-                        .unwrap_or(u64::from(info.sectors()));
-                    start < end_partition && part.start_sector < end
-                }) {
-                    let warning=format!("Omitting parameter compatibility copy at LBA 0x2000 because it overlaps partition {}; GPT retains the partition metadata",conflict.name);
-                    self.event("prepare", Some(&name), 0, None, &warning);
-                    warnings.push(warning);
+            if media::is_parameter(entry) {
+                if gpt.is_some() {
                     continue;
                 }
-            }
-            let limit = if is_parameter(entry) {
-                None
-            } else {
-                match partition {
-                    Some(partition) => Some(partition_limit(
-                        partition.start_sector,
-                        partition.sector_count,
-                        partitions.iter().map(|part| part.start_sector),
-                        gpt.as_ref()
-                            .map(|tables| u64::from(tables.backup_start_sector))
-                            .unwrap_or(u64::from(info.sectors())),
-                    )?),
-                    None => entry.flash_size_sectors,
+                let first = entry
+                    .flash_offset_sectors
+                    .ok_or_else(|| Error::invalid("Missing parameter address"))?;
+                let slots = media::parameter_slots(
+                    entry.source_length,
+                    entry.flash_size_sectors,
+                    first,
+                    &partitions,
+                    u64::from(info.sectors()),
+                )?;
+                for start in slots {
+                    let image = self
+                        .prepare_image_region(
+                            source,
+                            entry.source_offset,
+                            entry.source_length,
+                            entry.name.clone(),
+                            start,
+                            None,
+                            info.sectors(),
+                        )
+                        .await?;
+                    if image.summary.sparse {
+                        return Err(Error::invalid("Parameter cannot be a sparse image"));
+                    }
+                    images.push(image);
                 }
-            };
-            images.push(
-                self.prepare_image_region(
+                continue;
+            }
+            let end = gpt.as_ref().map_or(info.sectors(), |g| g.grow_end_sector);
+            let target = image_target(
+                entry,
+                &partitions,
+                gpt.is_some() || env_layout,
+                u64::from(end),
+            )?
+            .ok_or_else(|| Error::invalid("Missing partition address"))?;
+            let start = target.start;
+            let mut image = self
+                .prepare_image_region(
                     source,
                     entry.source_offset,
                     entry.source_length,
-                    name,
+                    entry.name.clone(),
                     start,
-                    limit,
+                    Some(target.max_sectors),
                     info.sectors(),
                 )
-                .await?,
-            );
-            // On block storage the packaged image is already the persistent
-            // IDBlock. Raw NAND boot copies use a separate physical write path.
-            if !raw_nand && start == 0x40 && is_idblock(entry) {
+                .await?;
+            if !target.has_partition {
+                image.summary.partition_sectors = None;
+            }
+            images.push(image);
+            // An env@0 package supplies its own boot layout even on NAND.
+            // Other raw NAND layouts still require physical IDBlock copies.
+            if media::is_idblock(entry) && (env_layout || (!raw_nand && start == 0x40)) {
                 packaged_idblock = true;
             }
         }
@@ -646,13 +903,17 @@ impl<D: DeviceIo> DeviceSession<D> {
             return Err(Error::invalid("Firmware has no writable partition images"));
         }
         reject_overlaps(&images)?;
-        let idblock = if packaged_idblock {
+        let idblock = if env_layout || packaged_idblock {
             self.event(
                 "prepare",
                 None,
                 0,
                 None,
-                "Using packaged IDBlock at LBA 0x40",
+                if env_layout {
+                    "Using U-Boot env layout; skipping automatic IDBlock generation"
+                } else {
+                    "Using packaged IDBlock at LBA 0x40"
+                },
             );
             None
         } else if let Some(loader) = index.loader {
@@ -664,31 +925,71 @@ impl<D: DeviceIo> DeviceSession<D> {
                 LOADER_LIMIT,
             )
             .await?;
-            let capability = self.device.capability().await?;
-            Some(formats::boot::build_loader_idblock(&bytes, capability.new_idb())?.0)
+            let capability =
+                capabilities.ok_or_else(|| Error::invalid("Missing Loader capabilities"))?;
+            let data = formats::boot::build_loader_idblock(&bytes, capability.new_idb())?.0;
+            Some(if raw_nand {
+                IdBlock::RawNand(data)
+            } else {
+                IdBlock::Direct(DirectIdBlock::plan(
+                    data,
+                    capability
+                        .read_idb_config()
+                        .then_some(u32::from(info.block_size_sectors())),
+                    matches!(storage, StorageIndex::SpiNor | StorageIndex::MtdBlkSpiNor),
+                    u64::from(info.sectors()),
+                    &partitions,
+                )?)
+            })
         } else {
             None
         };
         let block_size = u32::from(info.block_size_sectors());
         validate_structural_ranges(
             &images,
-            idblock.as_deref(),
+            idblock.as_ref(),
             gpt.as_ref(),
-            raw_nand,
             block_size,
             info.sectors(),
         )?;
         if raw_nand {
-            prepare_ubi_erase(
-                source,
-                &mut images,
-                block_size,
-                info.sectors(),
-                gpt.as_ref().map(|tables| tables.backup_start_sector),
-            )
-            .await?;
+            // Raw NAND geometry is checked before any physical erase.
+            if block_size == 0 {
+                return Err(Error::invalid("Raw NAND erase-block size is zero"));
+            }
         }
-        let hash = self.hash_source(source, "hash_source", None, None).await?;
+        let starts: Vec<_> = images
+            .iter()
+            .map(|image| image.summary.start_sector)
+            .collect();
+        for image in &mut images {
+            let summary = &mut image.summary;
+            if let Some(size) = summary.partition_sectors {
+                let end = gpt.as_ref().map_or(info.sectors(), |g| g.grow_end_sector);
+                let idb_starts = match &idblock {
+                    Some(IdBlock::Direct(plan)) => plan.starts.as_slice(),
+                    _ => &[],
+                };
+                let boundaries = starts
+                    .iter()
+                    .chain(idb_starts)
+                    .copied()
+                    .chain(partitions.iter().map(|p| p.start_sector));
+                let limit =
+                    partition_limit(summary.start_sector, Some(size), boundaries, u64::from(end))?;
+                validate_range(
+                    summary.start_sector,
+                    summary.sector_count,
+                    Some(limit),
+                    info.sectors(),
+                )?;
+                summary.partition_sectors = Some(limit);
+            }
+            image.prepare_erases(source, storage, info.into()).await?;
+        }
+        let hash = self
+            .hash_source(source, "hash_source", None, None, index.checksum.as_ref())
+            .await?;
         let total = images
             .iter()
             .map(|image| image.summary.sector_count * 512)
@@ -719,10 +1020,12 @@ impl<D: DeviceIo> DeviceSession<D> {
             images,
             gpt,
             idblock,
+            chip_code: index.chip_code,
+            table: None,
+            expected_partition: None,
+            capabilities,
             storage,
-            sectors: info.sectors(),
-            block_size,
-            raw_nand,
+            geometry: info.into(),
         })
     }
 
@@ -731,6 +1034,16 @@ impl<D: DeviceIo> DeviceSession<D> {
         &mut self,
         source: &mut dyn ByteSource,
         request: WriteImageRequest,
+    ) -> Result<ValidatedFlashPlan> {
+        self.prepare_image_with_table(source, request, None).await
+    }
+
+    /// Use an earlier parameter row's validated layout, never a client-supplied LBA.
+    pub async fn prepare_image_with_table(
+        &mut self,
+        source: &mut dyn ByteSource,
+        request: WriteImageRequest,
+        parameter: Option<&ValidatedFlashPlan>,
     ) -> Result<ValidatedFlashPlan> {
         self.check_cancelled()?;
         self.event(
@@ -742,24 +1055,37 @@ impl<D: DeviceIo> DeviceSession<D> {
         );
         let info = self.device.flash_info().await?;
         let storage = self.device.storage().await?;
-        let (start, limit) = match &request.target {
-            WriteTarget::Lba { start_sector } => (*start_sector, None),
+        if let Some(plan) = parameter {
+            if !plan.is_parameter()
+                || plan.summary.device_id != self.device_id
+                || storage != plan.storage
+                || FlashGeometry::from(info) != plan.geometry
+            {
+                return Err(Error::invalid(
+                    "Parameter plan does not match the selected device or storage",
+                ));
+            }
+        }
+        let (start, limit, expected_partition) = match &request.target {
+            WriteTarget::Lba { start_sector } => (*start_sector, None, None),
             WriteTarget::Partition { name } if name.eq_ignore_ascii_case("parameter") => {
-                (0x2000, None)
+                if parameter.is_some() {
+                    return Err(Error::invalid(
+                        "Duplicate parameter row on the same storage",
+                    ));
+                }
+                return self.prepare_parameter(source, request, info, storage).await;
             }
             WriteTarget::Partition { name } => {
-                let parts = self.partitions().await?;
-                let part = parts
-                    .iter()
-                    .find(|part| part.name.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| Error::invalid(format!("Partition {name} was not found")))?;
-                let limit = partition_limit(
-                    part.start_sector,
-                    part.sector_count,
-                    parts.iter().map(|part| part.start_sector),
-                    u64::from(info.sectors()),
-                )?;
-                (part.start_sector, Some(limit))
+                let existing;
+                let parts = if let Some(table) = parameter.and_then(|p| p.table.as_ref()) {
+                    &table.partitions
+                } else {
+                    existing = self.read_partitions(Some(info.into())).await?;
+                    &existing
+                };
+                let (start, limit) = named_partition(parts, name, u64::from(info.sectors()))?;
+                (start, Some(limit), Some(name.clone()))
             }
         };
         let source_length = source.len();
@@ -776,13 +1102,11 @@ impl<D: DeviceIo> DeviceSession<D> {
             )
             .await?,
         ];
-        let block_size = u32::from(info.block_size_sectors());
-        let raw_nand = is_raw_nand(storage);
-        if raw_nand {
-            prepare_ubi_erase(source, &mut images, block_size, info.sectors(), None).await?;
-        }
+        images[0]
+            .prepare_erases(source, storage, info.into())
+            .await?;
         let hash = self
-            .hash_source(source, "hash_source", Some(&source_target), None)
+            .hash_source(source, "hash_source", Some(&source_target), None, None)
             .await?;
         let summary = FlashPlanSummary {
             device_id: self.device_id.clone(),
@@ -807,13 +1131,122 @@ impl<D: DeviceIo> DeviceSession<D> {
         Ok(ValidatedFlashPlan {
             summary,
             source_target: Some(source_target),
+            table: None,
+            expected_partition,
             images,
             gpt: None,
             idblock: None,
+            chip_code: None,
+            capabilities: None,
             storage,
-            sectors: info.sectors(),
-            block_size,
-            raw_nand,
+            geometry: info.into(),
+        })
+    }
+
+    async fn prepare_parameter(
+        &mut self,
+        source: &mut dyn ByteSource,
+        request: WriteImageRequest,
+        info: FlashInfo,
+        storage: StorageIndex,
+    ) -> Result<ValidatedFlashPlan> {
+        let length = source.len();
+        let bytes = read_region(source, 0, length, METADATA_LIMIT).await?;
+        let layout = formats::parse_parameter_layout(&bytes)?
+            .ok_or_else(|| Error::invalid("Parameter has no partition table"))?;
+        let caps = self.device.capability().await?;
+        let capacity = u64::from(info.sectors());
+        let base = if layout.gpt { 0 } else { legacy_base(caps) };
+        let image = |start_sector: u64, size: usize| PlannedImage {
+            name: request.name.clone(),
+            source_offset: 0,
+            source_length: length,
+            start_sector,
+            sector_count: size as u64 / 512,
+            partition_sectors: None,
+            sparse: false,
+            erase_ranges: Vec::new(),
+        };
+        let (gpt, legacy_record, images) = if layout.gpt {
+            if !caps.direct_lba() {
+                return Err(Error::invalid(
+                    "GPT requires a Loader with Direct LBA support",
+                ));
+            }
+            let tables = formats::build_gpt_with_guids(
+                &layout.partitions,
+                info.sectors(),
+                FlashGeometry::from(info).logical_block,
+                self.next_guid,
+            )?;
+            let ranges = vec![
+                image(0, tables.primary.len()),
+                image(u64::from(tables.backup_start_sector), tables.backup.len()),
+            ];
+            (Some(tables), None, ranges)
+        } else {
+            // Standalone parameter files have no RKAF flash_size. The area
+            // before the first relative partition holds the eight PARM slots.
+            let mut record = formats::encode_parameter_record(&bytes)?;
+            record.resize(record.len().next_multiple_of(SECTOR), 0);
+            let reserved = layout.partitions[0].start_sector;
+            let slots = media::parameter_slots(
+                record.len() as u64,
+                Some(reserved),
+                0,
+                &layout.partitions,
+                capacity.saturating_sub(base),
+            )?;
+            let ranges = slots
+                .into_iter()
+                .map(|slot| image(base + slot, record.len()))
+                .collect();
+            (None, Some(record), ranges)
+        };
+        let mut partitions = parameter_partitions(layout, base, capacity)?;
+        if let Some(tables) = &gpt {
+            for partition in &mut partitions {
+                if partition.sector_count.is_none() {
+                    partition.sector_count =
+                        Some(u64::from(tables.grow_end_sector) - partition.start_sector);
+                }
+            }
+        }
+        let summary = FlashPlanSummary {
+            device_id: self.device_id.clone(),
+            storage: storage_name(storage).into(),
+            source_size: length,
+            source_sha256: format!("{:x}", Sha256::digest(&bytes)),
+            total_bytes: images.iter().map(|image| image.sector_count * 512).sum(),
+            images,
+            writes_loader: false,
+            writes_gpt: gpt.is_some(),
+            verify: request.verify,
+            reboot: request.reboot,
+            warnings: Vec::new(),
+        };
+        self.event(
+            "prepared",
+            Some(&request.name),
+            1,
+            Some(1),
+            "Parameter table passed preflight",
+        );
+        Ok(ValidatedFlashPlan {
+            summary,
+            source_target: Some(request.name),
+            images: Vec::new(),
+            gpt,
+            idblock: None,
+            chip_code: None,
+            table: Some(ParameterPlan {
+                partitions,
+                legacy_record,
+            }),
+            expected_partition: None,
+            capabilities: Some(caps),
+            storage,
+            geometry: info.into(),
         })
     }
 
@@ -860,9 +1293,10 @@ impl<D: DeviceIo> DeviceSession<D> {
                 sector_count: sectors,
                 partition_sectors: limit,
                 sparse: extents.is_some(),
+                erase_ranges: Vec::new(),
             },
             extents,
-            erase: None,
+            erases: Vec::new(),
         })
     }
 
@@ -872,6 +1306,7 @@ impl<D: DeviceIo> DeviceSession<D> {
         stage: &str,
         target: Option<&str>,
         expected: Option<&str>,
+        checksum: Option<&formats::FirmwareChecksum>,
     ) -> Result<String> {
         self.check_cancelled()?;
         let total = source.len();
@@ -885,6 +1320,7 @@ impl<D: DeviceIo> DeviceSession<D> {
         };
         self.event(stage, target, 0, Some(total), message);
         let mut hasher = Sha256::new();
+        let mut verifier = checksum.map(formats::FirmwareChecksum::verifier);
         let mut data = vec![0; HASH_CHUNK];
         let mut offset = 0;
         let mut last_progress = 0;
@@ -900,6 +1336,9 @@ impl<D: DeviceIo> DeviceSession<D> {
             read_exact_at(source, offset, &mut data[..count]).await?;
             self.check_cancelled()?;
             hasher.update(&data[..count]);
+            if let Some(verifier) = &mut verifier {
+                verifier.update(&data[..count]);
+            }
             offset += count as u64;
             if offset < total && offset - last_progress >= progress_step {
                 self.event(stage, target, offset, Some(total), message);
@@ -911,6 +1350,9 @@ impl<D: DeviceIo> DeviceSession<D> {
             return Err(Error::invalid(
                 "Source length changed while calculating SHA-256",
             ));
+        }
+        if let Some(verifier) = verifier {
+            verifier.finish()?;
         }
         let hash = format!("{:x}", hasher.finalize());
         if expected.is_some_and(|expected| expected != hash) {
@@ -936,19 +1378,42 @@ impl<D: DeviceIo> DeviceSession<D> {
             "check_source",
             plan.source_target.as_deref(),
             Some(&plan.summary.source_sha256),
+            None,
         )
         .await?;
         let info = self.device.flash_info().await?;
-        if info.sectors() != plan.sectors
-            || u32::from(info.block_size_sectors()) != plan.block_size
+        if FlashGeometry::from(info) != plan.geometry
             || self.device.storage().await? != plan.storage
         {
             return Err(Error::invalid(
                 "Target storage or geometry changed after preflight",
             ));
         }
+        self.check_chip(plan.chip_code).await?;
+        if let Some(caps) = plan.capabilities {
+            let current = self.device.capability().await?;
+            if caps.direct_lba() != current.direct_lba()
+                || caps.first_4m_access() != current.first_4m_access()
+                || caps.new_idb() != current.new_idb()
+                || caps.read_idb_config() != current.read_idb_config()
+            {
+                return Err(Error::invalid(
+                    "Loader capabilities changed after preflight",
+                ));
+            }
+        }
+        if let Some(name) = &plan.expected_partition {
+            let table = self.read_partitions(Some(plan.geometry)).await?;
+            let (start, limit) = named_partition(&table, name, u64::from(info.sectors()))?;
+            let image = &plan.images[0].summary;
+            if start != image.start_sector || Some(limit) != image.partition_sectors {
+                return Err(Error::invalid(format!(
+                    "Partition {name} changed after preflight"
+                )));
+            }
+        }
         if let Some(idblock) = &plan.idblock {
-            self.write_idblock(idblock, plan.raw_nand, plan.block_size, plan.sectors)
+            self.write_idblock(idblock, plan.geometry.erase_block, plan.geometry.sectors)
                 .await?;
         }
         if let Some(tables) = &plan.gpt {
@@ -976,16 +1441,43 @@ impl<D: DeviceIo> DeviceSession<D> {
                 "GPT partition tables written",
             );
         }
-        let mut total = 0;
+        if let Some(record) = plan
+            .table
+            .as_ref()
+            .and_then(|table| table.legacy_record.as_deref())
+        {
+            let mut written = 0;
+            for slot in &plan.summary.images {
+                self.write_bytes(slot.start_sector, record, plan.summary.verify)
+                    .await?;
+                written += record.len() as u64;
+                self.event(
+                    "write_partition",
+                    plan.source_target.as_deref(),
+                    written,
+                    Some(plan.summary.total_bytes),
+                    "Writing legacy parameter copies",
+                );
+            }
+        }
+        let total = plan.summary.total_bytes;
         for image in &plan.images {
             self.check_cancelled()?;
-            if let Some((start, count)) = image.erase {
-                self.erase_blocks(start, count, Some(&image.summary.name))
-                    .await?;
+            for erase in &image.erases {
+                let target = Some(image.summary.name.as_str());
+                match *erase {
+                    EraseRange::NandBlocks { start, count } => {
+                        self.erase_blocks(start, count, target).await?
+                    }
+                    EraseRange::Lba {
+                        start,
+                        count,
+                        chunk,
+                    } => self.erase_sectors(start, count, chunk, target).await?,
+                }
             }
             self.write_image_plan(source, image, plan.summary.verify)
                 .await?;
-            total += image.summary.sector_count * 512;
         }
         if plan.summary.reboot {
             self.reset(ResetOpcode::Reset).await?;
@@ -1197,11 +1689,35 @@ impl<D: DeviceIo> DeviceSession<D> {
 
     async fn write_idblock(
         &mut self,
-        data: &[u8],
-        raw_nand: bool,
+        idblock: &IdBlock,
         block_size: u32,
         sectors: u32,
     ) -> Result<()> {
+        let data = match idblock {
+            IdBlock::Direct(plan) => {
+                let size = plan.bytes.len() as u64;
+                let total = size * plan.starts.len() as u64;
+                self.event(
+                    "write_idblock",
+                    None,
+                    0,
+                    Some(total),
+                    "Persisting Loader IDBlock",
+                );
+                for (index, start) in plan.starts.into_iter().enumerate() {
+                    self.write_bytes(start, &plan.bytes, true).await?;
+                    self.event(
+                        "write_idblock",
+                        None,
+                        (index as u64 + 1) * size,
+                        Some(total),
+                        format!("Loader IDBlock copy {} written and verified", index + 1),
+                    );
+                }
+                return Ok(());
+            }
+            IdBlock::RawNand(data) => data,
+        };
         self.event(
             "write_idblock",
             None,
@@ -1209,18 +1725,6 @@ impl<D: DeviceIo> DeviceSession<D> {
             Some(data.len() as u64),
             "Persisting Loader IDBlock",
         );
-        if !raw_nand {
-            validate_range(0x40, data.len().div_ceil(SECTOR) as u64, None, sectors)?;
-            self.write_bytes(0x40, data, true).await?;
-            self.event(
-                "write_idblock",
-                None,
-                data.len() as u64,
-                Some(data.len() as u64),
-                "Loader IDBlock written and verified",
-            );
-            return Ok(());
-        }
         if block_size == 0 {
             return Err(Error::invalid("Raw NAND block size is zero"));
         }
@@ -1388,6 +1892,30 @@ impl<D: DeviceIo> DeviceSession<D> {
         Ok(())
     }
 
+    async fn erase_sectors(
+        &mut self,
+        start: u32,
+        count: u32,
+        chunk_size: u16,
+        target: Option<&str>,
+    ) -> Result<()> {
+        let mut done = 0;
+        while done < count {
+            self.check_cancelled()?;
+            let chunk = (count - done).min(u32::from(chunk_size)) as u16;
+            self.device.erase_lba(start + done, chunk).await?;
+            done += u32::from(chunk);
+            self.event(
+                "erase",
+                target,
+                u64::from(done),
+                Some(u64::from(count)),
+                "Erasing LBA sectors",
+            );
+        }
+        Ok(())
+    }
+
     pub async fn erase(&mut self, start: u64, count: Option<u64>) -> Result<OperationResult> {
         let flash = self.device.flash_info().await?;
         let sectors = u64::from(flash.sectors());
@@ -1416,14 +1944,8 @@ impl<D: DeviceIo> DeviceSession<D> {
             }
             self.erase_blocks(0, flash.sectors() / block, None).await?;
         } else {
-            let mut done = 0;
-            while done < length {
-                self.check_cancelled()?;
-                let chunk = (length - done).min(32768) as u16;
-                self.device.erase_lba((start + done) as u32, chunk).await?;
-                done += u64::from(chunk);
-                self.event("erase", None, done, Some(length), "Erasing LBA sectors");
-            }
+            self.erase_sectors(start as u32, length as u32, 0x8000, None)
+                .await?;
         }
         Ok(OperationResult {
             device_id: self.device_id.clone(),
@@ -1494,71 +2016,93 @@ impl<D: DeviceIo> DeviceSession<D> {
     }
 }
 
-fn is_parameter(entry: &FirmwareEntry) -> bool {
-    entry.name.eq_ignore_ascii_case("parameter")
-        || entry
-            .path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case("parameter.txt"))
+const LEGACY_BASE: u32 = 0x2000;
+
+fn legacy_base(capabilities: Capability) -> u64 {
+    if capabilities.first_4m_access() {
+        u64::from(LEGACY_BASE)
+    } else {
+        0
+    }
 }
 
-fn is_idblock(entry: &FirmwareEntry) -> bool {
-    entry.name.eq_ignore_ascii_case("idblock")
-        || entry
-            .path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case("idblock.img"))
+fn named_partition(parts: &[Partition], name: &str, capacity: u64) -> Result<(u64, u64)> {
+    let mut matches = parts.iter().filter(|p| p.name.eq_ignore_ascii_case(name));
+    let part = matches
+        .next()
+        .ok_or_else(|| Error::invalid(format!("Partition {name} was not found")))?;
+    if matches.next().is_some() {
+        return Err(Error::invalid(format!("Partition {name} is ambiguous")));
+    }
+    let limit = partition_limit(
+        part.start_sector,
+        part.sector_count,
+        parts.iter().map(|p| p.start_sector),
+        capacity,
+    )?;
+    Ok((part.start_sector, limit))
+}
+
+fn read_parameter(data: &[u8], base: u64, capacity: u64) -> Result<Option<Vec<Partition>>> {
+    let Some(layout) = formats::parse_parameter_layout(data)? else {
+        return Ok(None);
+    };
+    parameter_partitions(layout, base, capacity).map(Some)
+}
+
+fn parameter_partitions(
+    layout: formats::ParameterLayout,
+    base: u64,
+    capacity: u64,
+) -> Result<Vec<Partition>> {
+    let base = if layout.gpt { 0 } else { base };
+    let mut partitions = Vec::with_capacity(layout.partitions.len());
+    for part in layout.partitions {
+        let start_sector = part
+            .start_sector
+            .checked_add(base)
+            .filter(|s| {
+                *s < capacity
+                    && part
+                        .sector_count
+                        .is_none_or(|n| n > 0 && n <= capacity - *s)
+            })
+            .ok_or_else(|| {
+                Error::invalid(format!(
+                    "Parameter partition {} exceeds flash capacity",
+                    part.name
+                ))
+            })?;
+        partitions.push(Partition {
+            name: part.name,
+            start_sector,
+            sector_count: part.sector_count,
+        });
+    }
+    media::validate_partition_ranges(
+        partitions.iter().map(|p| (p.start_sector, p.sector_count)),
+        capacity,
+    )?;
+    Ok(partitions)
 }
 
 /// Validate every RAM Loader entry without performing USB operations. Hosts can
 /// use this before changing a device's mode or discarding its current session.
 pub fn validate_loader(bytes: &[u8]) -> Result<()> {
+    checked_ram_loader(bytes).map(|_| ())
+}
+
+fn checked_ram_loader(bytes: &[u8]) -> Result<RkBootHeader> {
     if bytes.len() > LOADER_LIMIT {
         return Err(Error::invalid("Loader exceeds the supported memory limit"));
     }
-    let header = loader_header(bytes)?;
+    let header = formats::boot::checked_loader_header(bytes).map_err(Error::invalid)?;
     if header.entry_471.count == 0 && header.entry_472.count == 0 {
         return Err(Error::invalid("Loader contains no RAM boot entries"));
     }
-    for table in [&header.entry_471, &header.entry_472] {
-        validate_boot_table(bytes, table)?;
-    }
-    Ok(())
+    Ok(header)
 }
 
-fn loader_header(bytes: &[u8]) -> Result<RkBootHeader> {
-    let raw: &[u8; 102] = bytes
-        .get(..102)
-        .ok_or_else(|| Error::invalid("Loader header is truncated"))?
-        .try_into()
-        .unwrap();
-    RkBootHeader::from_bytes(raw).ok_or_else(|| Error::invalid("Invalid Rockchip Loader header"))
-}
-
-fn validate_boot_table(bytes: &[u8], table: &RkBootHeaderEntry) -> Result<()> {
-    if table.count > 0 && table.size < 57 {
-        return Err(Error::invalid("Loader entry size is invalid"));
-    }
-    for index in 0..table.count {
-        let offset = u64::from(table.offset) + u64::from(table.size) * u64::from(index);
-        let offset = usize::try_from(offset)
-            .map_err(|_| Error::invalid("Loader table exceeds address space"))?;
-        let end = offset
-            .checked_add(57)
-            .ok_or_else(|| Error::invalid("Loader table range overflows"))?;
-        let entry = bytes
-            .get(offset..end)
-            .ok_or_else(|| Error::invalid("Loader entry table is truncated"))?;
-        let entry = RkBootEntry::from_bytes(entry.try_into().unwrap());
-        let end = u64::from(entry.data_offset) + u64::from(entry.data_size);
-        if end > bytes.len() as u64 {
-            return Err(Error::invalid("Loader entry data is truncated"));
-        }
-    }
-    Ok(())
-}
 pub fn is_raw_nand(storage: StorageIndex) -> bool {
     matches!(
         storage,
@@ -1567,6 +2111,23 @@ pub fn is_raw_nand(storage: StorageIndex) -> bool {
             | StorageIndex::SpiNand
             | StorageIndex::MtdBlkSpiNand
     )
+}
+
+/// SSFW uses the flash media masks from the vendor firmware directory, not
+/// the USB switch-storage command index. Unknown media never match a member.
+pub fn firmware_storage_mask(storage: StorageIndex) -> u32 {
+    match storage {
+        StorageIndex::Nand => 1,
+        StorageIndex::Emmc => 2,
+        StorageIndex::Sd0 => 4,
+        StorageIndex::Sd1 => 8,
+        StorageIndex::SpiNand | StorageIndex::MtdBlkSpiNand => 0x100,
+        StorageIndex::SpiNor | StorageIndex::MtdBlkSpiNor => 0x200,
+        StorageIndex::Sata => 0x400,
+        StorageIndex::Pcie => 0x800,
+        StorageIndex::Ufs => 0x1000,
+        _ => 0,
+    }
 }
 pub fn storage_name(storage: StorageIndex) -> &'static str {
     match storage {
@@ -1621,35 +2182,10 @@ fn reject_overlaps(images: &[ImagePlan]) -> Result<()> {
     Ok(())
 }
 
-fn partition_limit(
-    start: u64,
-    declared: Option<u64>,
-    starts: impl Iterator<Item = u64>,
-    usable_end: u64,
-) -> Result<u64> {
-    let next = starts.filter(|next| *next > start).min();
-    let declared_end = declared
-        .map(|count| {
-            start
-                .checked_add(count)
-                .ok_or_else(|| Error::invalid("Partition range overflows"))
-        })
-        .transpose()?;
-    let end = [Some(usable_end), next, declared_end]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap();
-    end.checked_sub(start)
-        .filter(|count| *count > 0)
-        .ok_or_else(|| Error::invalid("Partition is outside the usable storage range"))
-}
-
 fn validate_structural_ranges(
     images: &[ImagePlan],
-    idblock: Option<&[u8]>,
+    idblock: Option<&IdBlock>,
     gpt: Option<&GptTables>,
-    raw_nand: bool,
     block_size: u32,
     sectors: u32,
 ) -> Result<()> {
@@ -1662,8 +2198,8 @@ fn validate_structural_ranges(
             )
         })
         .collect::<Vec<_>>();
-    if let Some(data) = idblock {
-        if raw_nand {
+    match idblock {
+        Some(IdBlock::RawNand(data)) => {
             if block_size == 0 {
                 return Err(Error::invalid("Raw NAND block size is zero"));
             }
@@ -1675,11 +2211,14 @@ fn validate_structural_ranges(
             {
                 return Err(Error::invalid("IDBlock exceeds raw NAND Loader window"));
             }
-        } else {
-            let count = data.len().div_ceil(SECTOR) as u64;
-            validate_range(0x40, count, None, sectors)?;
-            ranges.push((0x40, 0x40 + count));
         }
+        Some(IdBlock::Direct(plan)) => {
+            let count = (plan.bytes.len() / SECTOR) as u64;
+            for start in plan.starts {
+                ranges.push((start, start + count));
+            }
+        }
+        None => {}
     }
     if let Some(tables) = gpt {
         ranges.push((0, tables.primary.len().div_ceil(SECTOR) as u64));
@@ -1756,58 +2295,15 @@ async fn scan_sparse(
         cursor += chunk.payload_bytes;
         written = next;
     }
+    if cursor != end {
+        return Err(Error::invalid("Unexpected trailing data in sparse image"));
+    }
     if written != header.output_bytes {
         return Err(Error::invalid(
             "Sparse expanded size differs from its header",
         ));
     }
     Ok(extents)
-}
-
-async fn prepare_ubi_erase(
-    source: &mut dyn ByteSource,
-    images: &mut [ImagePlan],
-    block: u32,
-    flash: u32,
-    backup: Option<u32>,
-) -> Result<()> {
-    if block == 0 {
-        return Err(Error::invalid("Raw NAND erase-block size is zero"));
-    }
-    let starts = images
-        .iter()
-        .map(|image| image.summary.start_sector)
-        .collect::<Vec<_>>();
-    for image in images {
-        if image.summary.source_length < 4 {
-            continue;
-        }
-        let mut header = [0; 4];
-        read_exact_at(source, image.summary.source_offset, &mut header).await?;
-        if header != *b"UBI#" {
-            continue;
-        }
-        let start = image.summary.start_sector;
-        let own = image
-            .summary
-            .partition_sectors
-            .and_then(|size| start.checked_add(size));
-        let next = starts.iter().copied().filter(|next| *next > start).min();
-        let end = [own, next, backup.map(u64::from)]
-            .into_iter()
-            .flatten()
-            .min();
-        if let Some(end) = end {
-            if end > u64::from(flash) || end <= start || start % u64::from(block) != 0 {
-                return Err(Error::invalid("UBI erase range is invalid or unaligned"));
-            }
-            let blocks = (end / u64::from(block)).saturating_sub(start / u64::from(block));
-            if blocks > 0 {
-                image.erase = Some(((start / u64::from(block)) as u32, blocks as u32));
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

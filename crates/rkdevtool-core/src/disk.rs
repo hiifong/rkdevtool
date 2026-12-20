@@ -1,7 +1,7 @@
 //! Read-only planning for host-attached block media. This module never opens a
 //! device or writes bytes; native adapters execute the fully checked ranges.
 use crate::{Error, ErrorCode, Result};
-use rkdevtool_formats::{self as formats, read_exact_at, read_region, ByteSource, FirmwareEntry};
+use rkdevtool_formats::{self as formats, read_exact_at, read_region, ByteSource};
 
 const SECTOR: u64 = 512;
 const METADATA_LIMIT: usize = 4 * 1024 * 1024;
@@ -31,6 +31,7 @@ pub struct DiskWriteRange {
 #[derive(Debug, Clone)]
 pub struct DiskImagePlan {
     pub format: String,
+    pub checksum: Option<formats::FirmwareChecksum>,
     pub source_bytes: u64,
     pub target_bytes: u64,
     pub write_bytes: u64,
@@ -64,6 +65,11 @@ pub async fn prepare_disk_image(
     let mut header = [0; 512];
     let sample = source.len().min(header.len() as u64) as usize;
     read_exact_at(source, 0, &mut header[..sample]).await?;
+    if header.starts_with(b"SSFW") {
+        return Err(unsupported(
+            "Extract the intended SSFW storage firmware before writing a host disk",
+        ));
+    }
     let mut plan = if matches!(&header[..4], b"RKFW" | b"RKAF") {
         if logical_block_size != 512 {
             return Err(unsupported(
@@ -72,7 +78,10 @@ pub async fn prepare_disk_image(
         }
         prepare_rockchip(source, target_bytes).await?
     } else {
-        if header.starts_with(b"UBI#")
+        let length = source.len();
+        if crate::media::flash_filesystem(source, 0, length)
+            .await?
+            .is_some()
             || header.starts_with(b"BOOT")
             || header.starts_with(b"LDR ")
             || header.starts_with(&[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])
@@ -90,6 +99,7 @@ pub async fn prepare_disk_image(
         }
         let mut plan = DiskImagePlan {
             format: "raw".into(),
+            checksum: None,
             source_bytes: source.len(),
             target_bytes,
             write_bytes: 0,
@@ -149,10 +159,7 @@ pub async fn prepare_disk_image(
 
 async fn prepare_rockchip(source: &mut dyn ByteSource, target_bytes: u64) -> Result<DiskImagePlan> {
     let index = formats::inspect(source).await?;
-    let parameter = index
-        .entries
-        .iter()
-        .find(|entry| named(entry, "parameter", "parameter.txt"))
+    let parameter = crate::media::parameter_entry(&index.entries)?
         .ok_or_else(|| {
             unsupported(
                 "Rockchip disk writing requires parameter.txt; NAND/U-Boot-env packages need a board-specific SD image",
@@ -165,9 +172,10 @@ async fn prepare_rockchip(source: &mut dyn ByteSource, target_bytes: u64) -> Res
         METADATA_LIMIT,
     )
     .await?;
-    let partitions = formats::parse_parameter_partitions(&metadata)?
+    let layout = formats::parse_parameter_layout(&metadata)?
         .ok_or_else(|| Error::invalid("Rockchip parameter contains no partition layout"))?;
-    let gpt = if formats::parse_gpt_parameter(&metadata)?.is_some() {
+    let partitions = layout.partitions;
+    let gpt = if layout.gpt {
         let sectors = u32::try_from(target_bytes / SECTOR).map_err(|_| {
             unsupported("Rockchip GPT disk writing currently supports targets smaller than 2 TiB")
         })?;
@@ -177,36 +185,38 @@ async fn prepare_rockchip(source: &mut dyn ByteSource, target_bytes: u64) -> Res
     };
     let usable_end = gpt
         .as_ref()
-        .map(|tables| u64::from(tables.backup_start_sector) * SECTOR)
+        .map(|tables| u64::from(tables.grow_end_sector) * SECTOR)
         .unwrap_or(target_bytes);
-    validate_partitions(&partitions, usable_end / SECTOR)?;
+    crate::media::validate_partition_ranges(
+        partitions.iter().map(|p| (p.start_sector, p.sector_count)),
+        usable_end / SECTOR,
+    )?;
     let mut ranges = Vec::new();
-    let mut warnings = vec![
+    let warnings = vec![
         "The firmware must support booting this board from the selected storage medium; writing a package cannot add boot-media support".into(),
     ];
     let mut packaged_idblock = false;
     let mut image_count = 0;
     for entry in &index.entries {
-        if named(entry, "parameter", "parameter.txt") {
-            let start = 0x2000 * SECTOR;
-            let end = start
-                .checked_add(align(entry.source_length, SECTOR)?)
-                .ok_or_else(|| Error::invalid("Parameter range overflows"))?;
-            if gpt.is_some()
-                && partitions.iter().any(|part| {
-                    let end_partition = part
-                        .sector_count
-                        .and_then(|count| part.start_sector.checked_add(count))
-                        .unwrap_or(usable_end / SECTOR)
-                        * SECTOR;
-                    start < end_partition && part.start_sector * SECTOR < end
-                })
-            {
-                warnings.push(
-                    "Parameter compatibility copy overlaps a partition and is omitted; GPT preserves the partition layout".into(),
-                );
+        if crate::media::is_parameter(entry) {
+            if gpt.is_some() {
                 continue;
             }
+            // Check even partitions without a payload: validate_ranges only
+            // sees actual writes, not the rest of the declared layout.
+            if partitions.iter().any(|p| p.start_sector < 34) {
+                return Err(Error::invalid(
+                    "Legacy partition overlaps the previous GPT cleanup area",
+                ));
+            }
+            let start = 0x2000 * SECTOR;
+            crate::media::parameter_slots(
+                entry.source_length,
+                None,
+                start / SECTOR,
+                &partitions,
+                usable_end / SECTOR,
+            )?;
             append_image(
                 source,
                 &mut ranges,
@@ -228,51 +238,25 @@ async fn prepare_rockchip(source: &mut dyn ByteSource, target_bytes: u64) -> Res
         {
             continue;
         }
-        let partition = partitions
-            .iter()
-            .find(|part| part.name.eq_ignore_ascii_case(&entry.name));
-        let start_sector = partition
-            .map(|part| part.start_sector)
-            .or(entry.flash_offset_sectors);
-        let Some(start_sector) = start_sector else {
+        let Some(target) =
+            crate::media::image_target(entry, &partitions, gpt.is_some(), usable_end / SECTOR)?
+        else {
             continue;
         };
+        let start_sector = target.start;
         let start = start_sector
             .checked_mul(SECTOR)
             .ok_or_else(|| Error::invalid("Partition offset overflows"))?;
-        let next = partitions
-            .iter()
-            .filter(|part| part.start_sector > start_sector)
-            .map(|part| part.start_sector)
-            .min();
-        let declared_count = match partition {
-            Some(partition) => partition.sector_count,
-            None => entry.flash_size_sectors,
-        };
-        let declared_end = declared_count
-            .map(|count| {
-                start_sector
-                    .checked_add(count)
-                    .ok_or_else(|| Error::invalid("Partition limit overflows"))
-            })
-            .transpose()?;
-        let end = [Some(usable_end / SECTOR), next, declared_end]
-            .into_iter()
-            .flatten()
-            .min()
-            .unwrap();
-        let limit = end
-            .checked_sub(start_sector)
-            .and_then(|count| count.checked_mul(SECTOR))
-            .filter(|count| *count > 0)
-            .ok_or_else(|| Error::invalid("Partition starts beyond disk capacity"))?;
-        let mut signature = [0; 4];
-        if entry.source_length >= 4 {
-            read_exact_at(source, entry.source_offset, &mut signature).await?;
-        }
-        if signature == *b"UBI#" {
+        let limit = target
+            .max_sectors
+            .checked_mul(SECTOR)
+            .ok_or_else(|| Error::invalid("Partition length overflows"))?;
+        if crate::media::flash_filesystem(source, entry.source_offset, entry.source_length)
+            .await?
+            .is_some()
+        {
             return Err(unsupported(format!(
-                "Partition {} is a raw NAND UBI image and cannot be written directly as a host disk image",
+                "Partition {} contains a raw flash filesystem (UBI, JFFS2 or Dhara), not a host disk image",
                 entry.name
             )));
         }
@@ -287,7 +271,7 @@ async fn prepare_rockchip(source: &mut dyn ByteSource, target_bytes: u64) -> Res
         )
         .await?;
         image_count += 1;
-        if named(entry, "idblock", "idblock.img") {
+        if crate::media::is_idblock(entry) {
             if start_sector != 0x40 {
                 return Err(unsupported(
                     "Packaged IDBlock is not at the SD/eMMC boot offset (LBA 0x40)",
@@ -312,12 +296,26 @@ async fn prepare_rockchip(source: &mut dyn ByteSource, target_bytes: u64) -> Res
         )
         .await?;
         let (bytes, _) = formats::boot::build_loader_idblock(&bytes, true)?;
-        ranges.push(DiskWriteRange {
-            name: "Loader IDBlock".into(),
-            target_offset: 0x40 * SECTOR,
-            length: bytes.len() as u64,
-            content: DiskWriteContent::Bytes(bytes),
-        });
+        let idb = crate::idblock::DirectIdBlock::plan(
+            bytes,
+            None,
+            false,
+            target_bytes / SECTOR,
+            &partitions,
+        )?;
+        for (index, start) in idb.starts.into_iter().enumerate() {
+            ranges.push(DiskWriteRange {
+                name: if index == 0 {
+                    "Loader IDBlock"
+                } else {
+                    "Loader IDBlock backup"
+                }
+                .into(),
+                target_offset: start * SECTOR,
+                length: idb.bytes.len() as u64,
+                content: DiskWriteContent::Bytes(idb.bytes.clone()),
+            });
+        }
     }
     if let Some(tables) = gpt {
         ranges.push(DiskWriteRange {
@@ -369,21 +367,13 @@ async fn prepare_rockchip(source: &mut dyn ByteSource, target_bytes: u64) -> Res
     ranges.sort_by_key(|range| range.target_offset);
     Ok(DiskImagePlan {
         format: index.info.format,
+        checksum: index.checksum,
         source_bytes: source.len(),
         target_bytes,
         write_bytes: 0,
         ranges,
         warnings,
     })
-}
-
-fn named(entry: &FirmwareEntry, name: &str, filename: &str) -> bool {
-    entry.name.eq_ignore_ascii_case(name)
-        || entry
-            .path
-            .rsplit('/')
-            .next()
-            .is_some_and(|file| file.eq_ignore_ascii_case(filename))
 }
 
 fn align(length: u64, block: u64) -> Result<u64> {
@@ -422,30 +412,6 @@ fn clear_unrepresented_tail(
 
 fn unsupported(message: impl Into<String>) -> Error {
     Error::new(ErrorCode::Unsupported, message)
-}
-
-fn validate_partitions(partitions: &[formats::GptPartition], end: u64) -> Result<()> {
-    let mut ranges = Vec::new();
-    for (index, part) in partitions.iter().enumerate() {
-        if partitions[..index]
-            .iter()
-            .any(|other| other.name.eq_ignore_ascii_case(&part.name))
-        {
-            return Err(Error::invalid("Partition names are duplicated"));
-        }
-        let last = part
-            .sector_count
-            .map(|count| part.start_sector.checked_add(count))
-            .unwrap_or(Some(end))
-            .filter(|last| *last > part.start_sector && *last <= end)
-            .ok_or_else(|| Error::invalid("Partition exceeds disk capacity"))?;
-        ranges.push((part.start_sector, last));
-    }
-    ranges.sort_unstable();
-    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-        return Err(Error::invalid("Firmware partitions overlap"));
-    }
-    Ok(())
 }
 
 fn validate_ranges(
@@ -634,8 +600,8 @@ mod tests {
                 b"TYPE: GPT\nCMDLINE:mtdparts=:0x20@0x4000(uboot),-@0x8000(rootfs:grow)\n".to_vec(),
             ),
             ("idblock", "idblock.img", 0x40, vec![0x49; 512]),
-            ("uboot", "uboot.img", 0x5000, vec![0x55; 1024]),
-            ("rootfs", "rootfs.img", 0x9000, rootfs),
+            ("uboot", "uboot.img", 0x4000, vec![0x55; 1024]),
+            ("rootfs", "rootfs.img", 0x8000, rootfs),
         ])
     }
 
@@ -680,6 +646,7 @@ mod tests {
             bytes[offset + 49..offset + 53].copy_from_slice(&512u32.to_le_bytes());
         }
         bytes[216..].fill(0x5a);
+        bytes.extend_from_slice(&formats::rkaf::update_crc(0, &bytes).to_le_bytes());
         bytes
     }
 
@@ -709,6 +676,8 @@ mod tests {
                 .find(|range| range.name == "Loader IDBlock")
                 .unwrap();
             assert_eq!(idblock.target_offset, 64 * 512);
+            assert!(plan.ranges.iter().any(|r| r.target_offset == 0x440 * 512
+                && matches!(&r.content,DiskWriteContent::Bytes(bytes) if bytes==&expected)));
             let DiskWriteContent::Bytes(bytes) = &idblock.content else {
                 panic!("Generated IDBlock must be inline")
             };
@@ -836,12 +805,27 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_rkaf_offsets_are_not_silently_ignored_on_disk() {
+        block_on(async {
+            let mut source = gpt_package(vec![0; 512]);
+            let mut header = RkafHeader::decode(&source.0).unwrap();
+            header.parts[2].flash_offset = 0x5000;
+            source.0[..2048].copy_from_slice(&header.encode().unwrap());
+            let error = prepare_disk_image(&mut source, 64 * 1024 * 1024, 512)
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("uboot") && error.message.contains("0x5000"));
+        });
+    }
+
+    #[test]
     fn rk_package_uses_partition_addresses_idblock_and_target_sized_gpt() {
         block_on(async {
             let mut source = gpt_package(vec![0x52; 4096]);
             let target = 64 * 1024 * 1024;
             let plan = prepare_disk_image(&mut source, target, 512).await.unwrap();
             assert_eq!(plan.format, "RKAF");
+            assert!(!plan.ranges.iter().any(|r| r.name == "parameter"));
             assert_eq!(
                 plan.ranges
                     .iter()
@@ -954,6 +938,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_disk_metadata_cannot_overwrite_an_unpacked_partition() {
+        block_on(async {
+            for start in [1, 0x2000] {
+                let parameter = format!("CMDLINE:mtdparts=:0x10@{start:#x}(keep),-@0x4000(boot)\n");
+                let mut source = package(vec![
+                    ("parameter", "parameter.txt", 0, parameter.into_bytes()),
+                    ("idblock", "idblock.img", 0x40, vec![0; 512]),
+                    ("boot", "boot.img", 0x4000, vec![1; 512]),
+                ]);
+                let result = prepare_disk_image(&mut source, 64 * 1024 * 1024, 512).await;
+                assert!(
+                    result.is_err(),
+                    "Unexpected write inside keep at {start:#x}"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn legacy_layout_clears_stale_primary_partition_metadata() {
         block_on(async {
             let mut source = package(vec![
@@ -982,7 +985,13 @@ mod tests {
     #[test]
     fn archive_payloads_are_not_misidentified_as_raw_disk_images() {
         block_on(async {
-            for signature in [b"7z\xbc\xaf\x27\x1c".as_slice(), b"PK\x05\x06"] {
+            for signature in [
+                b"7z\xbc\xaf\x27\x1c".as_slice(),
+                b"PK\x05\x06",
+                b"SSFW",
+                b"Dha\0",
+                b"\x85\x19\x01\xe0",
+            ] {
                 let mut bytes = vec![0; 512];
                 bytes[..signature.len()].copy_from_slice(signature);
                 let mut source = MemorySource(bytes);
@@ -998,6 +1007,21 @@ mod tests {
             bytes[257..262].copy_from_slice(b"ustar");
             let mut source = MemorySource(bytes);
             assert!(prepare_disk_image(&mut source, 4096, 512).await.is_err());
+        });
+    }
+
+    #[test]
+    fn rkaf_size_also_limits_host_disk_writes() {
+        block_on(async {
+            let mut source = gpt_package(vec![0; 1024]);
+            let mut header = RkafHeader::decode(&source.0).unwrap();
+            header.parts[3].flash_size = 1;
+            source.0[..2048].copy_from_slice(&header.encode().unwrap());
+            assert!(prepare_disk_image(&mut source, 64 * 1024 * 1024, 512)
+                .await
+                .unwrap_err()
+                .message
+                .contains("partition"));
         });
     }
 

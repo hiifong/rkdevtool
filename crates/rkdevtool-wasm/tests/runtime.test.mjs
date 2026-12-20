@@ -101,7 +101,12 @@ class DeviceBridge {
         result.set([0x36, 0x36, 0x35, 0x33]);
         break;
       case 0x14:
-        result.set(this.content.get(this.pending.address) ?? new Uint8Array(length));
+        for (const { address, bytes } of this.writes) {
+          const offset = (address - this.pending.address) * 512;
+          if (offset < length && offset + bytes.length > 0) {
+            result.set(bytes.subarray(Math.max(-offset, 0), length - offset), Math.max(offset, 0));
+          }
+        }
         break;
       default:
         throw new Error(`Unhandled mock data command ${this.pending.command}`);
@@ -196,7 +201,7 @@ test("WASM USB3 uses its dedicated command and never invents negotiated speed", 
 });
 
 function ramLoader() {
-  const bytes = new Uint8Array(224);
+  const bytes = new Uint8Array(228);
   const view = new DataView(bytes.buffer);
   bytes.set(new TextEncoder().encode("BOOT"));
   view.setUint16(4, 102, true);
@@ -209,6 +214,8 @@ function ramLoader() {
     view.setUint32(offset + 45, 216 + index * 4, true);
     view.setUint32(offset + 49, 4, true);
   }
+  // Independently calculated Rockchip CRC for this 224-byte BOOT fixture.
+  view.setUint32(224, 0xe8ec4257, true);
   return new File([bytes], "MiniLoaderAll.bin");
 }
 
@@ -367,6 +374,72 @@ const request = {
   reboot: false,
 };
 const image = () => new Blob([new Uint8Array(1024).fill(0x5a)]);
+
+test("WASM builds primary and backup GPTs with the boot flag and firmware UUID", async () => {
+  const bridge = new DeviceBridge();
+  const session = new WebSession(bridge, "gpt", () => {});
+  const bytes = new Uint8Array(6148);
+  const view = new DataView(bytes.buffer);
+  const enc = new TextEncoder();
+  bytes.set(enc.encode("RKAF"));
+  view.setUint32(4, 6144, true);
+  view.setUint32(136, 2, true);
+  const text =
+    "TYPE:GPT\nCMDLINE:mtdparts=:0x100@0x4000(uboot),-@0x8000(boot:bootable:grow)\nuuid:boot=12345678-1234-5678-9000-112233445566\n";
+  for (const [n, name, data, lba] of [
+    [0, "parameter", enc.encode(text), 0],
+    [1, "boot", new Uint8Array(512).fill(0x7a), 0x8000],
+  ]) {
+    const pos = 140 + n * 112,
+      offset = (n + 1) * 2048;
+    bytes.set(enc.encode(name), pos);
+    bytes.set(enc.encode(name), pos + 32);
+    for (const [at, value] of [
+      [96, offset],
+      [100, lba],
+      [104, 1],
+      [108, data.length],
+    ])
+      view.setUint32(pos + at, value, true);
+    bytes.set(data, offset);
+  }
+  const blob = new Blob([bytes]);
+  const plan = await session.prepareFirmware(blob, true, true);
+  assert.equal(bridge.writes.length, 0);
+  await session.executePlan(blob, plan.plan_id);
+  const primary = bridge.content.get(0);
+  const backup = bridge.content.get(bridge.sectors - 33);
+  assert.deepEqual(primary.slice(1024), backup.slice(0, 16384));
+  assert.equal(primary[0x4b0], 4);
+  assert.equal(primary[1024 + 16 + 7] >> 4, 4);
+  assert.equal(
+    Buffer.from(primary.slice(0x490, 0x4a0)).toString("hex"),
+    "78563412341278569000112233445566",
+  );
+  assert.equal(bridge.content.has(0x2000), false);
+  session.free();
+});
+
+test("WASM resolves a new GPT on blank media, then checks the written table before boot", async () => {
+  const bridge = new DeviceBridge();
+  const session = new WebSession(bridge, "board-a", () => {});
+  const parameter = new Blob(["TYPE:GPT\nCMDLINE:mtdparts=:-@0x8000(boot:bootable)\n"]);
+  const named = (name) => ({ ...request, name, target: { kind: "partition", name } });
+  const table = await session.prepareImage(parameter, named("parameter"));
+  const boot = image();
+  const row = { ...named("boot"), parameter_plan_id: table.plan_id };
+  const plan = await session.prepareImage(boot, row);
+  assert.equal(plan.summary.images[0].start_sector, 0x8000);
+  assert.equal(bridge.writes.length, 0);
+  await session.executePlan(parameter, table.plan_id);
+  await assert.rejects(session.prepareImage(boot, row), (e) => e.code === "invalid_input");
+  await session.executePlan(boot, plan.plan_id);
+  assert.deepEqual(
+    bridge.writes.map((w) => w.address),
+    [0, bridge.sectors - 33, 0x8000],
+  );
+  session.free();
+});
 
 test("real WASM uses shared protocol and verifies a prepared image", async () => {
   const bridge = new DeviceBridge();

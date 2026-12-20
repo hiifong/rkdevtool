@@ -13,7 +13,7 @@
 
 ## Rockchip 分区布局与限制
 
-`update.img` 是固件容器。应用读取 `parameter.txt`，按声明的地址放置分区镜像，展开 sparse 数据，并在 LBA `0x40` 写入持久化 IDBlock；固件指定 GPT 时，同时生成主表与备份表。包内含有 `idblock.img` 时直接使用，否则从 Loader 的持久化启动项生成 IDBlock。此流程不执行 RAM Loader USB 下载。
+`update.img` 是固件容器。应用读取 `parameter.txt`，按声明的地址放置分区镜像，展开 sparse 数据。包内指定了 LBA `0x40` 的 `idblock.img` 时直接使用，否则从 Loader 生成 IDBlock，在 `0x40` 和 `0x440` 各写一份。GPT 布局同时生成主表与备份表，保留启动标志和指定的分区 UUID。此流程不执行 RAM Loader USB 下载。多介质 SSFW 包需要先解包，再选择适用于目标盘的子固件。
 
 GPT 中的 grow 分区延伸到目标盘最后一个可用扇区，但不会扩大分区内的文件系统。旧式 parameter 布局保留其元数据，并清除过期的主 MBR / GPT 数据。Rockchip 固件包写入要求目标为 512 字节逻辑扇区，目前 GPT 目标容量须小于 2 TiB；原始整盘镜像可以使用更大的目标，也支持 4096 字节逻辑扇区。
 
@@ -83,7 +83,7 @@ Android sparse inputs expand RAW/FILL chunks and zero DONT_CARE ranges. Compress
 
 ### Rockchip layout limits
 
-The planner reads `parameter.txt`, places partition images at their declared offsets, and writes the persistent IDBlock at LBA `0x40`. It uses a packaged `idblock.img` directly or constructs an IDBlock from the Loader's persistent boot entries; RAM Loader USB download is not part of host-disk flashing. GPT layouts receive both primary and backup tables, and grow partitions extend to the selected disk's final usable sector without resizing filesystems. Legacy parameter layouts retain their metadata and clear stale primary MBR/GPT data.
+The planner reads `parameter.txt` and places images at their declared offsets. It uses a packaged `idblock.img` at LBA `0x40` or generates two IDBlock copies from the Loader at `0x40` and `0x440`. This does not download a RAM Loader over USB. Both GPT copies preserve boot flags and specified partition UUIDs. Grow partitions respect the reserved tail without resizing filesystems. Legacy layouts retain their metadata and clear stale primary MBR/GPT data. Extract multi-storage SSFW packages first and select the firmware for the intended medium.
 
 Rockchip packages require 512-byte logical sectors and currently support GPT targets below 2 TiB. Complete raw images can use larger targets and 4096-byte sectors. Packages without a supported partition layout or persistent bootloader, and NAND/UBI firmware, are rejected. Writing a package cannot add SD/eMMC/SATA/NVMe boot support to a board's boot chain.
 

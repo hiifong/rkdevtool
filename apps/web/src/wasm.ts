@@ -18,17 +18,23 @@ export interface BrowserFirmwareIndex {
   entries: { name: string; path: string; source_offset: number; source_length: number }[];
 }
 
+interface SectorRange {
+  start_sector: number;
+  sector_count: number;
+}
+
 export interface BrowserPlan {
   plan_id: string;
   summary: {
     storage: string;
     warnings?: string[];
-    images: { name: string; start_sector: number; sector_count: number }[];
+    images: (SectorRange & { name: string; erase_ranges?: SectorRange[] })[];
   };
 }
 
 export interface BrowserImageRequest {
   name: string;
+  parameter_plan_id?: string;
   target: { kind: "partition"; name: string } | { kind: "lba"; start_sector: number };
   verify: boolean;
   reboot: boolean;

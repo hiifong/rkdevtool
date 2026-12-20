@@ -327,7 +327,8 @@ fn prepare_file(
         futures::executor::block_on(prepare_disk_image(&mut source, disk.size, disk.block_size));
     check_cancel(cancel)?;
     let layout = layout?;
-    let (source_hash, source_block_hashes) = fingerprint_source(&mut source, cancel, progress)?;
+    let (source_hash, source_block_hashes) =
+        fingerprint_source(&mut source, cancel, progress, layout.checksum.as_ref())?;
     Ok(DiskPlan {
         source_path: path,
         source_hash,
@@ -359,6 +360,7 @@ fn fingerprint_source(
     source: &mut DiskSource,
     cancel: &CancellationToken,
     progress: &ProgressSink,
+    checksum: Option<&rkdevtool_formats::FirmwareChecksum>,
 ) -> Result<([u8; 32], Vec<[u8; 32]>)> {
     source.check_unchanged()?;
     source.file.seek(SeekFrom::Start(0))?;
@@ -370,6 +372,7 @@ fn fingerprint_source(
         .try_reserve_exact(chunks)
         .map_err(|_| NativeError::invalid("Insufficient memory for image validation"))?;
     let mut hash = Sha256::new();
+    let mut verifier = checksum.map(rkdevtool_formats::FirmwareChecksum::verifier);
     let mut buffer = vec![0; BUFFER_SIZE];
     let mut count = 0;
     emit(
@@ -384,6 +387,9 @@ fn fingerprint_source(
         let read = (total - count).min(buffer.len() as u64) as usize;
         source.file.read_exact(&mut buffer[..read])?;
         hash.update(&buffer[..read]);
+        if let Some(verifier) = &mut verifier {
+            verifier.update(&buffer[..read]);
+        }
         hashes.push(Sha256::digest(&buffer[..read]).into());
         count += read as u64;
         emit(
@@ -395,6 +401,11 @@ fn fingerprint_source(
         );
     }
     source.check_unchanged()?;
+    if let Some(verifier) = verifier {
+        verifier
+            .finish()
+            .map_err(|e| NativeError::invalid(e.message))?;
+    }
     Ok((hash.finalize().into(), hashes))
 }
 
@@ -792,6 +803,51 @@ mod tests {
         }
     }
     #[test]
+    fn disk_preparation_rejects_a_corrupted_package_before_opening_a_target() {
+        use rkdevtool_formats::rkaf::{update_crc, RkafHeader, UPDATE_HEADER_SIZE};
+        let mut source = vec![0; UPDATE_HEADER_SIZE];
+        let mut header = RkafHeader::default();
+        for (name, path, sector, payload) in [
+            (
+                "parameter",
+                "parameter.txt",
+                0,
+                b"TYPE:GPT\nCMDLINE:mtdparts=:-@0x200(boot:bootable)\n".as_slice(),
+            ),
+            ("idblock", "idblock.img", 0x40, &[0x44; 512]),
+            ("boot", "boot.img", 0x200, &[0x66; 512]),
+        ] {
+            let part = &mut header.parts[header.num_parts as usize];
+            part.name[..name.len()].copy_from_slice(name.as_bytes());
+            part.full_path[..path.len()].copy_from_slice(path.as_bytes());
+            part.flash_offset = sector;
+            part.part_offset = source.len() as u32;
+            part.part_byte_count = payload.len() as u32;
+            part.padded_size = 1;
+            header.num_parts += 1;
+            source.extend_from_slice(payload);
+            source.resize(source.len().next_multiple_of(2048), 0);
+        }
+        header.length = source.len() as u32;
+        source[..UPDATE_HEADER_SIZE].copy_from_slice(&header.encode().unwrap());
+        source.extend_from_slice(&update_crc(0, &source).to_le_bytes());
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&source).unwrap();
+        let prepare = |path: &Path| {
+            prepare_path(
+                path,
+                test_disk(4096 * 512),
+                &CancellationToken::default(),
+                &|_| {},
+            )
+        };
+        assert!(prepare(file.path()).is_ok());
+        file.seek(SeekFrom::Start(3 * 2048)).unwrap();
+        file.write_all(&[0x77]).unwrap();
+        let err = prepare(file.path()).err().unwrap();
+        assert!(err.message.contains("RKAF CRC mismatch"), "{err}");
+    }
+    #[test]
     fn source_fingerprint_rejects_changes_to_already_hashed_bytes() {
         let mut input = tempfile::NamedTempFile::new().unwrap();
         let bytes = vec![0x41; BUFFER_SIZE * 2];
@@ -809,7 +865,7 @@ mod tests {
             }
         };
         assert_eq!(
-            fingerprint_source(&mut source, &CancellationToken::default(), &progress)
+            fingerprint_source(&mut source, &CancellationToken::default(), &progress, None)
                 .unwrap_err()
                 .code,
             "source_changed"

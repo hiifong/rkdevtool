@@ -48,6 +48,13 @@ struct Shared {
     next_plan: u64,
 }
 
+#[derive(serde::Deserialize)]
+struct BrowserImageRequest {
+    #[serde(flatten)]
+    request: WriteImageRequest,
+    parameter_plan_id: Option<String>,
+}
+
 /// Owns an exclusive session while an async JS invocation is outstanding. The
 /// shared RefCell is never borrowed across await or an event callback, allowing
 /// cancel() from an event handler without reentrant borrow panics.
@@ -85,15 +92,15 @@ impl WebSession {
         if device_id.trim().is_empty() {
             return Err(invalid("A selected device ID is required"));
         }
-        let session = DeviceSession::new(device_id, WebUsbDevice::new(bridge)).with_events(
-            move |event: OperationEvent| {
+        let session = DeviceSession::new(device_id, WebUsbDevice::new(bridge))
+            .with_gpt_guid_provider(|| Ok(uuid::Uuid::new_v4().to_bytes_le()))
+            .with_events(move |event: OperationEvent| {
                 if let Ok(value) = js(&event) {
                     // The subscriber observes progress; its exception or promise
                     // cannot change a successful device transfer into a retry.
                     let _ = on_event.call1(&JsValue::UNDEFINED, &value);
                 }
-            },
-        );
+            });
         Ok(Self {
             shared: Rc::new(RefCell::new(Shared {
                 session: Some(session),
@@ -230,13 +237,27 @@ impl WebSession {
 
     #[wasm_bindgen(js_name = prepareImage)]
     pub async fn prepare_image(&self, blob: Blob, request: JsValue) -> Result<JsValue, JsValue> {
-        let request: WriteImageRequest = serde_wasm_bindgen::from_value(request)
+        let request: BrowserImageRequest = serde_wasm_bindgen::from_value(request)
             .map_err(|error| invalid(format!("Invalid image request: {error}")))?;
         let mut source = BlobSource::new(blob).map_err(failure)?;
         let mut operation = self.acquire()?;
+        // Only resolve a table from this session. Do not keep a RefCell
+        // borrow alive across USB callbacks or an async read.
+        let parameter = request
+            .parameter_plan_id
+            .map(|id| {
+                self.shared
+                    .borrow()
+                    .plans
+                    .get(&id)
+                    .filter(|plan| plan.is_parameter())
+                    .cloned()
+                    .ok_or_else(|| invalid("Parameter plan was consumed or is unknown"))
+            })
+            .transpose()?;
         let plan = operation
             .session()
-            .prepare_image(&mut source, request)
+            .prepare_image_with_table(&mut source, request.request, parameter.as_ref())
             .await
             .map_err(failure)?;
         self.store_plan(plan)

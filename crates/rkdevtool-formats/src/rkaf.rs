@@ -6,6 +6,33 @@ use crate::{Error, Result};
 pub const UPDATE_HEADER_SIZE: usize = 2048;
 pub const MAX_PARTS: usize = 16;
 
+/// Rockchip's non-reflected CRC for Loader, legacy IDBlock and RKAF data.
+/// Both vendor tools use 0x04c10db7, not GPT's IEEE polynomial.
+pub fn update_crc(initial: u32, bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < table.len() {
+            let mut value = (i as u32) << 24;
+            let mut j = 0;
+            while j < 8 {
+                value = if value & 0x8000_0000 != 0 {
+                    (value << 1) ^ 0x04c1_0db7
+                } else {
+                    value << 1
+                };
+                j += 1;
+            }
+            table[i] = value;
+            i += 1;
+        }
+        table
+    };
+    bytes.iter().fold(initial, |crc, &byte| {
+        (crc << 8) ^ TABLE[usize::from((crc >> 24) as u8 ^ byte)]
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RkafPart {
     pub name: [u8; 32],
@@ -15,6 +42,24 @@ pub struct RkafPart {
     pub flash_offset: u32,
     pub padded_size: u32,
     pub part_byte_count: u32,
+}
+
+impl RkafPart {
+    // The last ten bytes of the 60-byte path may contain two independent
+    // 'H'+little-endian word extensions. Never consume an H inside a long name.
+    fn extended(&self, pos: usize, low: u32) -> Option<u64> {
+        if self.full_path[pos] != b'H' || !self.full_path[..pos].contains(&0) {
+            return None;
+        }
+        let high = number(&self.full_path, pos + 1);
+        Some((u64::from(high) << 32) | u64::from(low))
+    }
+    pub(crate) fn extended_offset(&self) -> Option<u64> {
+        self.extended(50, self.part_offset)
+    }
+    pub(crate) fn extended_length(&self) -> Option<u64> {
+        self.extended(55, self.part_byte_count)
+    }
 }
 
 impl Default for RkafPart {

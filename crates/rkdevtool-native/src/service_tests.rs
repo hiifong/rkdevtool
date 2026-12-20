@@ -117,6 +117,24 @@ async fn emmc_erase_all_and_explicit_nand_sector_ranges_keep_lba_erasure() {
 }
 
 #[tokio::test]
+async fn named_erase_stops_a_legacy_grow_range_at_the_next_partition() {
+    let (_directory, service, state) = fixture();
+    let table = b"CMDLINE:mtdparts=:-@0x200(boot:grow),0x100@0x300(keep)\n";
+    state.lock().unwrap().bytes[0x20 * 512..0x20 * 512 + table.len()].copy_from_slice(table);
+    service
+        .run(OperationRequest::Erase {
+            device_id: BOARD.into(),
+            partition: Some("boot".into()),
+            start: None,
+            count: None,
+            all: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(state.lock().unwrap().lba_erases, [(0x200, 0x100)]);
+}
+
+#[tokio::test]
 async fn blank_batch_storage_uses_initial_current_storage_even_after_an_explicit_row() {
     let (directory, service, state) = fixture();
     state.lock().unwrap().storage = StorageIndex::Sd0;
@@ -663,6 +681,7 @@ fn valid_loader() -> Vec<u8> {
         bytes[offset + 45..offset + 49].copy_from_slice(&(216 + index as u32 * 4).to_le_bytes());
         bytes[offset + 49..offset + 53].copy_from_slice(&4u32.to_le_bytes());
     }
+    bytes.extend_from_slice(&rkdevtool_formats::rkaf::update_crc(0, &bytes).to_le_bytes());
     bytes
 }
 
@@ -717,6 +736,7 @@ fn flashing_loader() -> Vec<u8> {
         bytes[offset + 49..offset + 53].copy_from_slice(&4u32.to_le_bytes());
     }
     bytes[330..].fill(0x5a);
+    bytes.extend_from_slice(&rkdevtool_formats::rkaf::update_crc(0, &bytes).to_le_bytes());
     bytes
 }
 
@@ -918,7 +938,9 @@ async fn ram_loader_provenance_requires_same_instance_payload_and_physical_targe
         "loader_refresh_required"
     );
     let mut changed = loader;
-    *changed.last_mut().unwrap() ^= 0x5a;
+    let (payload, crc) = changed.split_last_chunk_mut::<4>().unwrap();
+    payload[330] ^= 0x5a;
+    crc.copy_from_slice(&rkdevtool_formats::rkaf::update_crc(0, payload).to_le_bytes());
     let changed_path = directory.path().join("changed.img");
     tokio::fs::write(&changed_path, flash_package(Some(&changed), 128))
         .await
@@ -1548,6 +1570,42 @@ async fn maskrom_prepare_reports_pending_loader_without_downloading_or_mutating_
     assert!(mock.controls.is_empty());
     assert!(mock.writes.is_empty());
     assert_eq!(mock.resets, 0);
+}
+
+#[tokio::test]
+async fn named_batch_prepares_the_table_first_and_never_uses_a_stale_address() {
+    let (directory, service, state) = fixture();
+    let image = directory.path().join("boot.img");
+    let parameter = directory.path().join("parameter.txt");
+    tokio::fs::write(&image, [0xa5; 512]).await.unwrap();
+    tokio::fs::write(
+        &parameter,
+        b"TYPE:GPT\nCMDLINE:mtdparts=:-@0x200(boot:bootable)\n",
+    )
+    .await
+    .unwrap();
+    let named = |part: &str| OperationRequest::DownloadImages {
+        device_id: BOARD.into(),
+        rows: vec![
+            row(part, &image, "0x100"),
+            row("parameter", &parameter, "0x2000"),
+        ],
+        force_by_address: false,
+        no_reboot: false,
+        verify: true,
+    };
+    assert!(service.run(named("missing")).await.is_err());
+    let plan = service.prepare(named("boot")).await.unwrap();
+    assert!(state.lock().unwrap().writes.is_empty());
+    let task = service.start_plan(&plan.plan_id, None).await.unwrap();
+    let result = finish(&service, &task).await;
+    assert!(result.error.is_none(), "{:?}", result.error);
+    let mock = state.lock().unwrap();
+    assert_eq!(
+        mock.writes,
+        [(0, 34 * 512), (SECTORS - 33, 33 * 512), (0x200, 512)]
+    );
+    assert_eq!(mock.resets, 1);
 }
 
 #[tokio::test]

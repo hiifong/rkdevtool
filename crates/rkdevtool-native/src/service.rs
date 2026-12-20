@@ -369,12 +369,19 @@ impl NativeService {
         // Some USB descriptors retain the Maskrom mode bit after RAM Loader
         // starts. Probe the protocol instead of rejecting a working interface.
         let loader_refresh = if let OperationRequest::Upgrade { path, .. } = &request {
-            if probed.as_ref().is_ok_and(|geometry| {
-                geometry
-                    .as_ref()
-                    .is_some_and(|geometry| rkdevtool_core::session::is_raw_nand(geometry.storage))
-            }) {
-                match packaged_ram_loader(&mut FileSource::open(path).await?).await? {
+            if let Some(storage) = probed
+                .as_ref()
+                .ok()
+                .and_then(|g| g.as_ref())
+                .map(|g| g.storage)
+                .filter(|s| rkdevtool_core::session::is_raw_nand(*s))
+            {
+                match packaged_ram_loader(
+                    &mut FileSource::open(path).await?,
+                    Some((&mut session, storage)),
+                )
+                .await?
+                {
                     Some(bytes) => !self.has_ram_loader(
                         request.device_id(),
                         &mut session,
@@ -756,11 +763,10 @@ impl NativeService {
                 let mut source = FileSource::open(path).await?;
                 let current = geometry(&mut session).await;
                 let original_storage = current.as_ref().ok().map(|geometry| geometry.storage);
-                let replacement = if current
-                    .as_ref()
-                    .is_ok_and(|geometry| rkdevtool_core::session::is_raw_nand(geometry.storage))
+                let replacement = if let Some(storage) =
+                    original_storage.filter(|s| rkdevtool_core::session::is_raw_nand(*s))
                 {
-                    match packaged_ram_loader(&mut source).await? {
+                    match packaged_ram_loader(&mut source, Some((&mut session, storage))).await? {
                         Some(bytes)
                             if !self.has_ram_loader(
                                 request.device_id(),
@@ -1044,8 +1050,8 @@ async fn download_ram_loader(session: &mut Session, source: &mut dyn ByteSource)
             .await
             .map_err(|error| NativeError::new("invalid_firmware", error.to_string()))?;
     }
-    if signature == *b"RKFW" || signature == *b"RKAF" {
-        let bytes = packaged_ram_loader(source)
+    if matches!(&signature, b"RKFW" | b"RKAF" | b"SSFW") {
+        let bytes = packaged_ram_loader(source, None)
             .await?
             .ok_or_else(|| NativeError::new("needs_loader", "Firmware contains no RAM Loader"))?;
         let digest = loader_digest(&bytes);
@@ -1072,7 +1078,10 @@ fn loader_digest(bytes: &[u8]) -> String {
 
 /// Bounded package inspection and complete RAM-table validation happen before
 /// any reset. No extracted files or USB writes are needed for this decision.
-async fn packaged_ram_loader(source: &mut dyn ByteSource) -> Result<Option<Vec<u8>>> {
+async fn packaged_ram_loader(
+    source: &mut dyn ByteSource,
+    target: Option<(&mut Session, StorageIndex)>,
+) -> Result<Option<Vec<u8>>> {
     let mut signature = [0; 4];
     if source.len() < signature.len() as u64 {
         return Ok(None);
@@ -1080,12 +1089,23 @@ async fn packaged_ram_loader(source: &mut dyn ByteSource) -> Result<Option<Vec<u
     rkdevtool_formats::read_exact_at(source, 0, &mut signature)
         .await
         .map_err(|error| NativeError::new("invalid_firmware", error.to_string()))?;
-    if signature != *b"RKFW" && signature != *b"RKAF" {
+    if !matches!(&signature, b"RKFW" | b"RKAF" | b"SSFW") {
         return Ok(None);
     }
-    let index = rkdevtool_formats::inspect(source)
+    let mask = target
+        .as_ref()
+        .map(|(_, s)| rkdevtool_core::session::firmware_storage_mask(*s));
+    let index = rkdevtool_formats::inspect_for_storage(source, mask)
         .await
         .map_err(|error| NativeError::new("invalid_firmware", error.to_string()))?;
+    if let Some((session, _)) = target {
+        session.check_chip(index.chip_code).await?;
+    } else if signature == *b"SSFW" && index.loader.is_none() {
+        return Err(NativeError::new(
+            "needs_loader",
+            "No common SSFW RAM Loader; extract the intended storage firmware or start its Loader first",
+        ));
+    }
     let Some(loader) = index.loader.and_then(|number| index.entries.get(number)) else {
         return Ok(None);
     };
@@ -1364,10 +1384,15 @@ async fn prepare_batch(
         Some(loader) => parse_storage(&loader.storage)?,
         None => session.device_mut().storage().await?,
     };
-    for row in rows
+    let mut images: Vec<_> = rows
         .iter()
         .filter(|row| row.enabled && !is_loader(&row.name))
-    {
+        .collect();
+    if !force {
+        // A table applies only to the same medium, regardless of row order.
+        images.sort_by_key(|row| !row.name.eq_ignore_ascii_case("parameter"));
+    }
+    for row in images {
         check_cancelled(cancellation)?;
         let storage = if row.storage.trim().is_empty() {
             inherited
@@ -1392,8 +1417,11 @@ async fn prepare_batch(
                 name: row.name.clone(),
             }
         };
+        let parameter = plans
+            .iter()
+            .find(|item| item.storage == storage && item.flash.is_parameter());
         let flash = session
-            .prepare_image(
+            .prepare_image_with_table(
                 &mut source,
                 WriteImageRequest {
                     name: row.name.clone(),
@@ -1401,6 +1429,7 @@ async fn prepare_batch(
                     verify,
                     reboot: false,
                 },
+                parameter.map(|item| &item.flash),
             )
             .await?;
         for previous in &plans {
@@ -1502,16 +1531,12 @@ async fn erase_range(
     count: Option<u64>,
     all: bool,
 ) -> Result<(u64, Option<u64>)> {
+    if let Some(name) = name {
+        let range = session.partition_range(name).await?;
+        return Ok((range.start_sector, Some(range.sector_count)));
+    }
     let sectors = session.device_mut().flash_info().await?.sectors() as u64;
-    let (start, count) = if let Some(name) = name {
-        let part = session
-            .partitions()
-            .await?
-            .into_iter()
-            .find(|part| part.name == name)
-            .ok_or_else(|| NativeError::invalid(format!("Partition {name} was not found")))?;
-        (part.start_sector, part.sector_count)
-    } else if all {
+    let (start, count) = if all {
         (0, None)
     } else {
         (
@@ -1546,9 +1571,7 @@ async fn validate_export(
 fn check_overlap(left: &ValidatedFlashPlan, right: &ValidatedFlashPlan) -> Result<()> {
     for a in &left.summary().images {
         for b in &right.summary().images {
-            if a.start_sector < b.start_sector + b.sector_count
-                && b.start_sector < a.start_sector + a.sector_count
-            {
+            if a.overlaps(b) {
                 return Err(NativeError::invalid(format!(
                     "Images {} and {} overlap",
                     a.name, b.name

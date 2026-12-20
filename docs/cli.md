@@ -109,6 +109,13 @@ IDBlock or reset the board. Firmware upgrades install the firmware's persistent
 boot data, write the partitions, and reboot on success unless `--no-reboot` is
 specified. A failed or cancelled operation does not claim success or reboot.
 
+An SSFW package contains firmware for multiple storage devices. `upgrade` writes
+only the unique member matching the selected storage; it never iterates across
+media. If the members do not share the same RAM Loader, extract the package
+and choose the intended firmware or start its matching Loader first. A Loader
+CRC failure or a package checksum mismatch stops the operation. Check the
+source file before retrying; `--verify` additionally reads back written data.
+
 `--dry-run` performs read-only preparation. If the board still needs RAM Loader,
 the result reports `needs_loader`; it does not download it. Preparation against a
 different storage similarly reports that an explicit storage selection is needed.
@@ -140,7 +147,7 @@ operation outcome at a safe transfer boundary.
 | `switch-storage`    | `ss`        | Select storage                   |
 | `download-boot`     | `db`        | Start RAM Loader                 |
 | `write-image`       | `wl`        | Write one image                  |
-| `upgrade`           | `uf`        | Upgrade an RKFW/RKAF package     |
+| `upgrade`           | `uf`        | Upgrade RKFW/RKAF or SSFW member |
 | `download-image`    | `di`        | Write configured image rows      |
 | `erase-sectors`     | `el`        | Erase an explicit sector range   |
 | `erase-flash`       | `ef`        | Erase whole storage              |
@@ -229,6 +236,12 @@ falling back to an external program.
 Download configuration mirrors the desktop form. Row addresses are hexadecimal,
 matching the desktop address fields, and empty storage inherits the Loader row's
 storage or the storage selected when the operation starts.
+In named mode, a `parameter` row installs the table from `parameter.txt` before
+other rows on that storage, regardless of row order. GPT inputs produce both
+GPT copies; legacy inputs use the reserved parameter slots. Rows targeting
+other media do not inherit that table. The same table installation is available
+with `write-image parameter.txt --partition parameter`. Neither `--address` nor
+`force_by_address` interprets the file as a partition table.
 
 ```json
 {

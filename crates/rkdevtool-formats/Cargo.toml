@@ -11,9 +11,14 @@ description = "Portable Rockchip firmware formats and bounded random-access read
 
 [dependencies]
 async-trait.workspace = true
+md-5 = "0.10"
 serde.workspace = true
 thiserror.workspace = true
 rkdevtool-rockfile.workspace = true
+uuid = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 futures.workspace = true

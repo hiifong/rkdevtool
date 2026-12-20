@@ -1,6 +1,15 @@
 //! Bounded, byte-only metadata fallbacks preserved from the desktop reader.
 
 pub(crate) fn scan_loader_version(data: &[u8]) -> Option<String> {
+    if let Some(header) = data
+        .first_chunk()
+        .and_then(rkdevtool_rockfile::boot::RkBootHeader::from_bytes)
+    {
+        let version = header.version as u16;
+        if version != 0 {
+            return Some(format!("{}.{:02}", version >> 8, version & 0xff));
+        }
+    }
     let sample = &data[..data.len().min(256 * 1024)];
     let text = String::from_utf8_lossy(sample);
     for token in text.split(|c: char| !c.is_ascii_graphic()) {

@@ -2,6 +2,8 @@
 pub mod disk;
 pub mod error;
 pub mod events;
+mod idblock;
+mod media;
 pub mod ports;
 pub mod session;
 pub mod types;

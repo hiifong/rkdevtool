@@ -747,7 +747,8 @@ struct InspectArgs {
 struct PrepareArgs {
     device_id: String,
     path: PathBuf,
-    /// firmware upgrades a whole RKFW/RKAF package; image writes one partition/address.
+    /// firmware upgrades RKFW/RKAF or the selected medium's SSFW member. In image
+    /// mode, partition=parameter installs a partition table; an address writes raw data.
     #[serde(default)]
     mode: FlashMode,
     partition: Option<String>,
@@ -918,12 +919,12 @@ fn tools() -> Vec<Tool> {
     vec![
         tool::<Empty>("list_devices", "List RockUSB devices on the server host within the configured device scope.", true),
         tool::<DeviceArgs>("get_device_info", "Read chip, flash, storage and capability information for an exact device ID.", true),
-        tool::<DeviceArgs>("read_partitions", "Read GPT or Rockchip parameter partitions without writing the device.", true),
+        tool::<DeviceArgs>("read_partitions", "Read GPT, Rockchip parameter or U-Boot environment partitions without writing the device.", true),
         tool::<DeviceArgs>("detect_secure_mode", "Read secure boot mode on a supported Maskrom device without changing eFuses.", true),
         tool::<InspectArgs>("inspect_firmware", "Inspect a server-local firmware file without opening USB. Supports progress notifications.", true),
         tool::<PrepareArgs>("prepare_flash", "Read-only preflight of a firmware package or image. Returns a content-bound plan. Maskrom may return needs_loader; no Loader is downloaded by preflight.", true),
         tool::<ExecuteArgs>("flash_image", "Execute a prepared plan within authorized scope. Requires --allow-write and confirmed=true. Use a stable idempotency_key and query the original task after any timeout.", false),
-        tool::<LoaderArgs>("download_loader", "Download matching RAM Loader from a server-local Loader binary or RKFW/RKAF firmware package. This mutates the device, without persisting IDBlock or rebooting it.", false),
+        tool::<LoaderArgs>("download_loader", "Download a matching RAM Loader from a local binary, RKFW/RKAF or an SSFW package with a common Loader. This mutates the device without persisting IDBlock or rebooting it.", false),
         tool::<SwitchStorageArgs>("switch_storage", "Select storage explicitly before preparing an operation for another medium. Requires write policy and confirmation.", false),
         tool::<EraseArgs>("erase_device", "Erase exactly one named partition, sector range, or the whole device. Explicit confirmation is required.", false),
         tool::<ExportArgs>("export_image", "Export sectors to a server-local file. Does not change the device but writes the destination file; confirmation is required.", false),

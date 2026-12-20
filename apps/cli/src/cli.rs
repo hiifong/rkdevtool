@@ -110,6 +110,9 @@ enum Command {
     #[command(visible_alias = "db")]
     DownloadBoot { path: PathBuf },
     /// Write an image to exactly one named partition or explicit sector address.
+    ///
+    /// --partition parameter installs a partition table from parameter.txt.
+    /// --address always writes image data at the supplied 512-byte sector.
     #[command(visible_alias = "wl", group(ArgGroup::new("target").required(true).args(["partition", "address"])))]
     WriteImage {
         path: PathBuf,
@@ -124,7 +127,7 @@ enum Command {
         #[arg(long)]
         verify: bool,
     },
-    /// Upgrade a complete RKFW/RKAF firmware package.
+    /// Upgrade a complete RKFW/RKAF package or the current SSFW storage member.
     #[command(visible_alias = "uf")]
     Upgrade {
         path: PathBuf,
@@ -134,6 +137,9 @@ enum Command {
         verify: bool,
     },
     /// Write enabled Download Image rows from a JSON configuration.
+    ///
+    /// In named mode, a parameter row supplies the new table for that storage
+    /// even if it follows the corresponding image rows in the file.
     #[command(visible_alias = "di")]
     DownloadImage {
         #[arg(long, value_name = "JSON")]

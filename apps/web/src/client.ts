@@ -768,24 +768,36 @@ export function createBrowserClient(
     }
     const inherited = loader?.row.storage.trim() || exactStorage(await currentStorage(session));
     const prepared: { file: File; selector: string; index: number; plan: BrowserPlan }[] = [];
-    for (const input of inputs.filter((input) => input !== loader)) {
+    const images = inputs.filter((input) => input !== loader);
+    const isParameter = (name: string) => !payload.force_by_address && /^parameter$/i.test(name);
+    images.sort((a, b) => Number(isParameter(b.row.name)) - Number(isParameter(a.row.name)));
+    const tables = new Map<number, string>();
+    for (const input of images) {
       const selector = input.row.storage.trim() || inherited;
       await session.switchStorage(selector);
       const storage = await currentStorage(session);
+      const parameter = tables.get(storage.index);
       const plan = await session.prepareImage(input.file, {
         name: input.row.name,
+        ...(parameter ? { parameter_plan_id: parameter } : {}),
         target: payload.force_by_address
           ? { kind: "lba", start_sector: sector(input.row.address, undefined, true) }
           : { kind: "partition", name: input.row.name },
         verify: false,
         reboot: false,
       });
+      if (isParameter(input.row.name)) tables.set(storage.index, plan.plan_id);
       for (const previous of prepared.filter((previous) => previous.index === storage.index)) {
         for (const left of previous.plan.summary.images)
           for (const right of plan.summary.images) {
             if (
-              left.start_sector < right.start_sector + right.sector_count &&
-              right.start_sector < left.start_sector + left.sector_count
+              [left, ...(left.erase_ranges ?? [])].some((a) =>
+                [right, ...(right.erase_ranges ?? [])].some(
+                  (b) =>
+                    a.start_sector < b.start_sector + b.sector_count &&
+                    b.start_sector < a.start_sector + a.sector_count,
+                ),
+              )
             ) {
               throw new Error(`Images ${left.name} and ${right.name} overlap`);
             }
@@ -977,6 +989,10 @@ export function createBrowserClient(
         else {
           const index = await (await wasm()).inspectFirmware(file);
           const loader = index.loader === null ? undefined : index.entries[index.loader];
+          if (!loader && index.info.format === "SSFW")
+            throw new Error(
+              "No common SSFW RAM Loader; extract the intended storage firmware or start its Loader first",
+            );
           if (!loader) throw new Error("Firmware contains no RAM Loader");
           const end = loader.source_offset + loader.source_length;
           if (!Number.isSafeInteger(end) || loader.source_offset < 0 || end > file.size)

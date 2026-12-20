@@ -57,6 +57,12 @@ pub struct FlashOptions {
     pub no_reboot: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectorRange {
+    pub start_sector: u64,
+    pub sector_count: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlannedImage {
     pub name: String,
@@ -66,6 +72,28 @@ pub struct PlannedImage {
     pub sector_count: u64,
     pub partition_sectors: Option<u64>,
     pub sparse: bool,
+    /// All active erases, in the same 512-byte units as the write range.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erase_ranges: Vec<SectorRange>,
+}
+
+impl PlannedImage {
+    fn affected_ranges(&self) -> impl Iterator<Item = SectorRange> + '_ {
+        std::iter::once(SectorRange {
+            start_sector: self.start_sector,
+            sector_count: self.sector_count,
+        })
+        .chain(self.erase_ranges.iter().copied())
+    }
+
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.affected_ranges().any(|a| {
+            other.affected_ranges().any(|b| {
+                a.start_sector < b.start_sector.saturating_add(b.sector_count)
+                    && b.start_sector < a.start_sector.saturating_add(a.sector_count)
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

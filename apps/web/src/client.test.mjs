@@ -56,6 +56,7 @@ function fixture() {
     loaderOnly: false,
     ready: null,
     overlap: false,
+    eraseOverlap: false,
     afterReset: null,
     resetError: null,
     closeError: null,
@@ -87,7 +88,7 @@ function fixture() {
       if (controls.loaderOnly) throw new Error("No storage query is allowed");
       if (kind === "flash_info" && controls.probeReady) await controls.probeReady;
       if (kind === "flash_info" && controls.probeError) throw controls.probeError;
-      if (kind === "storage") return { index: 1, name: "Emmc", label: "EMMC" };
+      if (kind === "storage") return this.storage ?? { index: 1, name: "Emmc", label: "EMMC" };
       if (kind === "chip_info") return { chip: [0x35, 0x66] };
       if (kind === "secure_mode") return { secure_mode: true };
       if (kind === "partitions")
@@ -96,6 +97,7 @@ function fixture() {
     }
     async switchStorage(storage) {
       calls.push(["storage", storage]);
+      this.storage = storage === "SD" ? { index: 2, name: "Sd0", label: "SD" } : undefined;
     }
     async clearSerial() {
       calls.push(["clearSerial"]);
@@ -133,7 +135,17 @@ function fixture() {
         plan_id: file.name,
         summary: {
           storage: "EMMC",
-          images: [{ name: request.name, start_sector: start, sector_count: 4 }],
+          images: [
+            {
+              name: request.name,
+              start_sector: start,
+              sector_count: 4,
+              erase_ranges:
+                controls.eraseOverlap && start === 10
+                  ? [{ start_sector: 18, sector_count: 3 }]
+                  : [],
+            },
+          ],
         },
       };
     }
@@ -613,6 +625,54 @@ test("a disconnected browser target is retained when a different board appears",
     code: "device_disconnected",
   });
   assert.equal(f.calls.length, 0);
+});
+
+test("a parameter row precedes its images and only supplies addresses on its own storage", async () => {
+  const f = fixture();
+  await f.connect();
+  await f.client.downloadExecute({
+    force_by_address: false,
+    rows: [
+      f.row("boot", f.file("a.img")),
+      { ...f.row("boot", f.file("b.img")), storage: "SD" },
+      f.row("Parameter", f.file("parameter.txt")),
+    ],
+  });
+  assert.deepEqual(
+    f.calls
+      .filter(([op]) => op === "prepare")
+      .map(([, name, req]) => [name, req.parameter_plan_id]),
+    [
+      ["parameter.txt", undefined],
+      ["a.img", "parameter.txt"],
+      ["b.img", undefined],
+    ],
+  );
+  assert.deepEqual(
+    f.calls.filter(([op]) => op === "write").map(([, name]) => name),
+    ["parameter.txt", "a.img", "b.img"],
+  );
+});
+
+test("address mode keeps parameter rows as raw data in user order", async () => {
+  const f = fixture();
+  await f.connect();
+  await f.client.downloadExecute({
+    force_by_address: true,
+    rows: [
+      { ...f.row("boot", f.file("a.img")), address: "0x4000" },
+      { ...f.row("parameter", f.file("parameter.txt")), address: "0x2000" },
+    ],
+  });
+  assert.deepEqual(
+    f.calls
+      .filter(([op]) => op === "prepare")
+      .map(([, name, req]) => [name, req.target.start_sector, req.parameter_plan_id]),
+    [
+      ["a.img", 0x4000, undefined],
+      ["parameter.txt", 0x2000, undefined],
+    ],
+  );
 });
 
 test("the last invalid image prevents every persistent write and reset", async () => {
@@ -1208,6 +1268,23 @@ test("batch plans with overlapping storage ranges cannot execute", async () => {
   assert.equal(f.calls.filter((call) => call[0] === "write" || call[0] === "reset").length, 0);
 });
 
+test("a sparse footer erase cannot overlap a second image in the same batch", async () => {
+  const f = fixture();
+  await f.connect();
+  f.controls.eraseOverlap = true;
+  await assert.rejects(
+    f.client.downloadExecute({
+      force_by_address: false,
+      rows: [f.row("a", f.file("a.img")), f.row("b", f.file("b.img"))],
+    }),
+    /overlap/,
+  );
+  assert.equal(
+    f.calls.some(([name]) => name === "write" || name === "reset"),
+    false,
+  );
+});
+
 test("enabled image rows are all prepared before writing and reboot once", async () => {
   const f = fixture();
   await f.connect();
@@ -1431,6 +1508,18 @@ test("firmware upgrade uses the running Loader after a successful geometry probe
     ["prepareFirmware", "update.img", false, true],
     ["write", "update.img", "update.img"],
   ]);
+});
+
+test("SSFW without a shared Loader stops before RAM transfer and explains how to choose", async () => {
+  const f = fixture();
+  f.original.usbVersionSubminor = 0;
+  f.controls.firmwareIndex = { info: { format: "SSFW" }, loader: null, entries: [] };
+  await f.connect();
+  await assert.rejects(f.client.upgradeFirmware(f.file("multi.img")), /SSFW.*extract/i);
+  assert.equal(
+    f.calls.some(([name]) => ["loader", "prepareFirmware", "write", "reset"].includes(name)),
+    false,
+  );
 });
 
 test("firmware upgrade in Maskrom extracts its Loader before preparing firmware", async () => {

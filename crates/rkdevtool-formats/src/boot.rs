@@ -4,45 +4,100 @@ const IDBLOCK_ALIGNMENT: usize = 2048;
 const NAND_RAW_SECTOR_SIZE: usize = 528;
 const NAND_IDBLOCK_COPIES: u32 = 5;
 const NAND_IDBLOCK_RAW_WRITE_SECTOR_LIMIT: u32 = 0x800;
+
+/// Validate every table before the first RAM transfer or persistent IDBlock.
+/// BOOT and LDR both end with the vendor CRC of all preceding bytes.
+pub fn checked_loader_header(bytes: &[u8]) -> Result<RkBootHeader, String> {
+    let raw: &RkBootHeaderBytes = bytes.first_chunk().ok_or("Loader header is truncated")?;
+    let header = RkBootHeader::from_bytes(raw).ok_or("Invalid Rockchip Loader header")?;
+    let (payload, trailer) = bytes.split_at(bytes.len() - 4);
+    let mut ranges = Vec::new();
+    ranges.push(0..raw.len());
+    for table in [&header.entry_471, &header.entry_472, &header.entry_loader] {
+        if table.count == 0 {
+            continue;
+        }
+        if table.size < 57 {
+            return Err("Loader entry size is invalid".into());
+        }
+        let start = table.offset as usize;
+        let end = start
+            .checked_add(usize::from(table.count) * usize::from(table.size))
+            .filter(|end| *end <= payload.len())
+            .ok_or("Loader entry table is truncated")?;
+        ranges.push(start..end);
+        for raw in payload[start..end].chunks_exact(usize::from(table.size)) {
+            let entry = RkBootEntry::from_bytes(raw.first_chunk().unwrap());
+            let offset = entry.data_offset as usize;
+            let end = offset
+                .checked_add(entry.data_size as usize)
+                .filter(|end| *end > offset && *end <= payload.len())
+                .ok_or("Loader entry data is truncated")?;
+            ranges.push(offset..end);
+        }
+    }
+    ranges.sort_unstable_by_key(|range| range.start);
+    if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
+        return Err("Loader tables or component data overlap".into());
+    }
+    if rockchip_crc32(payload).to_le_bytes() != trailer {
+        return Err("Loader CRC mismatch; verify or re-download the Loader".into());
+    }
+    Ok(header)
+}
+
+fn loader_components(
+    bytes: &[u8],
+    entries: RkBootHeaderEntry,
+) -> Result<Vec<(String, &[u8])>, String> {
+    if entries.size < 57 || entries.offset < 102 {
+        return Err("Invalid Loader entry table position or stride".into());
+    }
+    let table_end = (entries.offset as usize)
+        .checked_add(usize::from(entries.size) * usize::from(entries.count))
+        .filter(|&end| end <= bytes.len())
+        .ok_or("Loader entry table is truncated")?;
+    let mut components = Vec::new();
+    let mut ranges = Vec::new();
+    for index in 0..entries.count {
+        let pos = (entries.offset as usize)
+            .checked_add(usize::from(entries.size) * usize::from(index))
+            .ok_or("Loader entry offset overflows")?;
+        let raw = bytes
+            .get(pos..)
+            .and_then(|b| b.first_chunk())
+            .ok_or("Loader entry table is truncated")?;
+        let entry = RkBootEntry::from_bytes(raw);
+        let name = String::from_utf16_lossy(&entry.name)
+            .trim_end_matches('\0')
+            .to_owned();
+        let data = bytes
+            .get(entry.data_offset as usize..)
+            .and_then(|b| b.get(..entry.data_size as usize))
+            .filter(|b| !b.is_empty())
+            .ok_or_else(|| format!("Loader entry {name} is truncated or empty"))?;
+        let start = entry.data_offset as usize;
+        let end = start + data.len(); // slice bounds were checked above
+        if start < table_end || ranges.iter().any(|&(a, b)| start < b && a < end) {
+            return Err(format!(
+                "Loader component {name} overlaps metadata or another component"
+            ));
+        }
+        ranges.push((start, end));
+        components.push((name, data));
+    }
+    Ok(components)
+}
+
 pub fn loader_entry_data(
     bytes: &[u8],
     entries: RkBootHeaderEntry,
     name: &str,
 ) -> Result<Option<Vec<u8>>, String> {
-    if entries.size < 57 {
-        return Err("Loader entry table is smaller than a boot entry".to_string());
-    }
-
-    for index in 0..entries.count {
-        let entry_offset = u64::from(entries.offset)
-            .checked_add(u64::from(entries.size) * u64::from(index))
-            .ok_or_else(|| "Loader entry table offset overflows".to_string())?;
-        let entry_offset = usize::try_from(entry_offset)
-            .map_err(|_| "Loader entry table offset is too large".to_string())?;
-        let entry_end = entry_offset
-            .checked_add(57)
-            .ok_or_else(|| "Loader entry table range overflows".to_string())?;
-        let entry_bytes = bytes
-            .get(entry_offset..entry_end)
-            .ok_or_else(|| "Loader entry table is truncated".to_string())?;
-        let entry = RkBootEntry::from_bytes(entry_bytes.try_into().unwrap());
-        let entry_name = String::from_utf16_lossy(&entry.name)
-            .trim_end_matches('\0')
-            .to_string();
-        if !entry_name.eq_ignore_ascii_case(name) {
-            continue;
-        }
-
-        let start = entry.data_offset as usize;
-        let end = start
-            .checked_add(entry.data_size as usize)
-            .ok_or_else(|| format!("Loader entry {name} range overflows"))?;
-        return bytes
-            .get(start..end)
-            .map(|data| Some(data.to_vec()))
-            .ok_or_else(|| format!("Loader entry {name} is truncated"));
-    }
-    Ok(None)
+    Ok(loader_components(bytes, entries)?
+        .into_iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, data)| data.to_vec()))
 }
 
 pub fn align_idblock_bytes(byte_count: usize) -> Result<usize, String> {
@@ -95,58 +150,47 @@ fn crc16_ccitt(data: &[u8]) -> u16 {
 }
 
 fn rockchip_crc32(data: &[u8]) -> u32 {
-    let mut crc = 0u32;
-    for byte in data {
-        crc ^= u32::from(*byte) << 24;
-        for _ in 0..8 {
-            crc = if crc & 0x8000_0000 != 0 {
-                (crc << 1) ^ 0x04c1_1db7
-            } else {
-                crc << 1
-            };
+    crate::rkaf::update_crc(0, data)
+}
+
+fn assemble_idblock<'a>(
+    components: impl IntoIterator<Item = &'a [u8]>,
+    rc4_enabled: bool,
+) -> Result<Vec<u8>, String> {
+    let mut result = Vec::new();
+    for bytes in components {
+        let offset = result.len();
+        let aligned = align_idblock_bytes(bytes.len())?;
+        result
+            .try_reserve(aligned)
+            .map_err(|_| "Loader IDBlock is too large")?;
+        result.extend_from_slice(bytes);
+        if rc4_enabled {
+            rc4_full_sectors(&mut result[offset..]);
         }
+        result.resize(offset + aligned, 0);
     }
-    crc
+    Ok(result)
 }
 
 pub fn new_idblock(
-    mut head: Vec<u8>,
-    mut boost: Option<Vec<u8>>,
-    mut data: Vec<u8>,
-    mut boot: Vec<u8>,
+    head: Vec<u8>,
+    boost: Option<Vec<u8>>,
+    data: Vec<u8>,
+    boot: Vec<u8>,
     rc4_enabled: bool,
 ) -> Result<Vec<u8>, String> {
-    if rc4_enabled {
-        rc4_full_sectors(&mut head);
-        if let Some(boost) = boost.as_deref_mut() {
-            rc4_full_sectors(boost);
-        }
-        rc4_full_sectors(&mut data);
-        rc4_full_sectors(&mut boot);
-    }
-    let head_size = align_idblock_bytes(head.len())?;
-    let boost_size = boost
-        .as_ref()
-        .map(|boost| align_idblock_bytes(boost.len()))
-        .transpose()?
-        .unwrap_or(0);
-    let data_size = align_idblock_bytes(data.len())?;
-    let boot_size = align_idblock_bytes(boot.len())?;
-    let total = head_size
-        .checked_add(boost_size)
-        .and_then(|size| size.checked_add(data_size))
-        .and_then(|size| size.checked_add(boot_size))
-        .ok_or_else(|| "Loader IDBlock is too large".to_string())?;
-    let mut idblock = vec![0u8; total];
-    idblock[..head.len()].copy_from_slice(&head);
-    let data_offset = head_size + boost_size;
-    if let Some(boost) = boost {
-        idblock[head_size..head_size + boost.len()].copy_from_slice(&boost);
-    }
-    idblock[data_offset..data_offset + data.len()].copy_from_slice(&data);
-    let boot_offset = data_offset + data_size;
-    idblock[boot_offset..boot_offset + boot.len()].copy_from_slice(&boot);
-    Ok(idblock)
+    assemble_idblock(
+        [
+            Some(head.as_slice()),
+            boost.as_deref(),
+            Some(&data),
+            Some(&boot),
+        ]
+        .into_iter()
+        .flatten(),
+        rc4_enabled,
+    )
 }
 
 pub fn legacy_idblock(
@@ -207,43 +251,48 @@ pub fn build_loader_idblock(
     bytes: &[u8],
     new_idb: bool,
 ) -> Result<(Vec<u8>, &'static str), String> {
-    let header_bytes: RkBootHeaderBytes = bytes
-        .get(..102)
-        .ok_or_else(|| "Loader is too small for a boot header".to_string())?
-        .try_into()
-        .unwrap();
-    let header = RkBootHeader::from_bytes(&header_bytes)
-        .ok_or_else(|| "Failed to parse Loader/Boot header".to_string())?;
-    let flash_boot = loader_entry_data(bytes, header.entry_loader.clone(), "FlashBoot")?
-        .ok_or_else(|| "Loader has no FlashBoot entry".to_string())?;
-    let flash_data = loader_entry_data(bytes, header.entry_loader.clone(), "FlashData")?
-        .ok_or_else(|| "Loader has no FlashData entry".to_string())?;
-    let flash_head = loader_entry_data(bytes, header.entry_loader.clone(), "FlashHead")?;
+    let header = checked_loader_header(bytes)?;
+    let mut components = loader_components(bytes, header.entry_loader)?;
     let rc4_enabled = header.rc4_flag != 0;
-
-    match flash_head {
-        Some(head) => {
-            if !new_idb {
-                return Err(
-                    "Loader requires New IDBlock support, but the device does not provide it"
-                        .to_string(),
-                );
-            }
-            let flash_boost = loader_entry_data(bytes, header.entry_loader, "FlashBoost")?;
-            let layout = if flash_boost.is_some() {
-                "New IDBlock + FlashBoost"
-            } else {
-                "New IDBlock"
-            };
-            Ok((
-                new_idblock(head, flash_boost, flash_data, flash_boot, rc4_enabled)?,
-                layout,
-            ))
+    let find = |name: &str| {
+        components
+            .iter()
+            .position(|(n, _)| n.eq_ignore_ascii_case(name))
+    };
+    if let Some(head) = find("FlashHead") {
+        if !new_idb {
+            return Err(
+                "Loader requires New IDBlock support, but the device does not provide it".into(),
+            );
         }
-        None => Ok((
-            legacy_idblock(flash_data, flash_boot, rc4_enabled)?,
+        if components.len() < 2
+            || components
+                .iter()
+                .skip(head + 1)
+                .any(|(n, _)| n.eq_ignore_ascii_case("FlashHead"))
+        {
+            return Err("Invalid FlashHead count or missing Loader payload".into());
+        }
+        let layout = if find("FlashBoost").is_some() {
+            "New IDBlock + FlashBoost"
+        } else {
+            "New IDBlock"
+        };
+        // FlashHead comes first; all remaining components keep the vendor table order.
+        components[..=head].rotate_right(1);
+        let image = assemble_idblock(components.into_iter().map(|(_, data)| data), rc4_enabled)?;
+        Ok((image, layout))
+    } else {
+        let boot = find("FlashBoot").ok_or("Loader has no FlashBoot entry")?;
+        let data = find("FlashData").ok_or("Loader has no FlashData entry")?;
+        Ok((
+            legacy_idblock(
+                components[data].1.to_vec(),
+                components[boot].1.to_vec(),
+                rc4_enabled,
+            )?,
             "legacy IDBlock",
-        )),
+        ))
     }
 }
 
@@ -314,6 +363,44 @@ pub fn nand_idblock_copy_count(block_size: u32, blocks_per_copy: u32) -> u32 {
 mod tests {
     use super::*;
     #[test]
+    fn new_idblock_includes_all_loader_entries_in_table_order_after_head() {
+        let mut bytes = vec![0; 512];
+        bytes[..6].copy_from_slice(b"LDR \x66\0");
+        bytes[37..43].copy_from_slice(&[4, 102, 0, 0, 0, 57]);
+        for (i, name) in ["FlashData", "FlashHead", "Future", "FlashBoot"]
+            .iter()
+            .enumerate()
+        {
+            let start = 102 + i * 57;
+            bytes[start] = 57;
+            for (n, ch) in name.bytes().enumerate() {
+                bytes[start + 5 + n * 2] = ch;
+            }
+            bytes[start + 45..start + 49].copy_from_slice(&(400u32 + i as u32).to_le_bytes());
+            bytes[start + 49] = 1;
+            bytes[400 + i] = i as u8 + 1;
+        }
+        bytes.extend_from_slice(&rockchip_crc32(&bytes).to_le_bytes());
+        let (idb, _) = build_loader_idblock(&bytes, true).unwrap();
+        assert_eq!(
+            idb.as_chunks::<2048>()
+                .0
+                .iter()
+                .map(|s| s[0])
+                .collect::<Vec<_>>(),
+            [2, 1, 3, 4]
+        );
+        assert!(build_loader_idblock(&bytes, false).is_err());
+        for offset in [10u32, 200, 400] {
+            let mut invalid = bytes.clone();
+            invalid[102 + 57 + 45..102 + 57 + 49].copy_from_slice(&offset.to_le_bytes());
+            assert!(build_loader_idblock(&invalid, true).is_err());
+        }
+        bytes[102 + 2 * 57 + 46] = 0xff;
+        assert!(build_loader_idblock(&bytes, true).is_err());
+    }
+
+    #[test]
     fn new_idblock_aligns_each_loader_component_to_four_sectors() {
         let idblock = new_idblock(vec![1; 512], None, vec![2; 513], vec![3; 2048], false).unwrap();
 
@@ -343,6 +430,7 @@ mod tests {
 
     #[test]
     fn legacy_idblock_has_the_official_header_after_rc4_decoding() {
+        assert_eq!(rockchip_crc32(b"123456789"), 0x889a_9615);
         let mut idblock = legacy_idblock(vec![0x11; 512], vec![0x22; 512], false).unwrap();
 
         rc4_crypt(&mut idblock[..SECTOR_SIZE]);
@@ -350,6 +438,10 @@ mod tests {
         assert_eq!(&idblock[..4], &0x0ff0_aa55u32.to_le_bytes());
         assert_eq!(&idblock[506..508], &4u16.to_le_bytes());
         assert_eq!(&idblock[508..510], &8u16.to_le_bytes());
+        assert_eq!(
+            &idblock[2 * SECTOR_SIZE + 498..2 * SECTOR_SIZE + 502],
+            &0x887d_ae6du32.to_le_bytes()
+        );
         assert_eq!(&idblock[SECTOR_SIZE * 4..SECTOR_SIZE * 5], &[0x11; 512]);
         assert_eq!(&idblock[SECTOR_SIZE * 8..SECTOR_SIZE * 9], &[0x22; 512]);
     }

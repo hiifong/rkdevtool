@@ -225,21 +225,9 @@ fn unique_entries(entries: Vec<FirmwareEntry>) -> Result<Vec<FirmwareEntry>> {
 
 /// Preserve the desktop extractor's seven-column RKAF metadata alongside the
 /// materialized images. Values retain their raw on-disk fields for diagnostics.
-async fn partition_metadata(source: &mut FileSource) -> Result<Option<String>> {
-    let mut signature = [0; 4];
-    rkdevtool_formats::read_exact_at(source, 0, &mut signature)
-        .await
-        .map_err(|error| NativeError::new("invalid_firmware", error.to_string()))?;
-    let base = match &signature {
-        b"RKAF" => 0,
-        b"RKFW" => {
-            let mut header = [0; 0x29];
-            rkdevtool_formats::read_exact_at(source, 0, &mut header)
-                .await
-                .map_err(|error| NativeError::new("invalid_firmware", error.to_string()))?;
-            u64::from(u32::from_le_bytes(header[0x21..0x25].try_into().unwrap()))
-        }
-        _ => return Ok(None),
+async fn partition_metadata(source: &mut FileSource, base: Option<u64>) -> Result<Option<String>> {
+    let Some(base) = base else {
+        return Ok(None);
     };
     let mut bytes = [0; rkdevtool_formats::rkaf::UPDATE_HEADER_SIZE];
     rkdevtool_formats::read_exact_at(source, base, &mut bytes)
@@ -280,28 +268,19 @@ pub async fn extract_firmware(input: &Path, output: &Path) -> Result<Value> {
         .await
         .map_err(|error| NativeError::new("invalid_firmware", error.to_string()))?;
     let mut members = index.entries;
+    if index.info.format == "SSFW" {
+        // A shared RAM Loader is referenced inside one of these complete packages.
+        members.retain(|member| member.storage_mask.is_some());
+    }
     // Keep the extractor's established RKFW output, including the embedded RKAF
     // package. Flashing itself uses bounded source regions and needs no copy.
-    if index.info.format == "RKFW" {
-        let mut header = [0; 0x29];
-        rkdevtool_formats::read_exact_at(&mut source, 0, &mut header)
-            .await
-            .map_err(|error| NativeError::new("invalid_firmware", error.to_string()))?;
-        let offset = u64::from(u32::from_le_bytes(header[0x21..0x25].try_into().unwrap()));
-        let stored = u32::from_le_bytes(header[0x25..0x29].try_into().unwrap());
-        let mut end = source.len();
-        if end >= 32 {
-            let tail = rkdevtool_formats::read_region(&mut source, end - 32, 32, 32)
-                .await
-                .map_err(|error| NativeError::new("invalid_firmware", error.to_string()))?;
-            if tail.iter().all(u8::is_ascii_hexdigit) {
-                end -= 32;
-            }
-        }
-        let available = end
-            .checked_sub(offset)
-            .ok_or_else(|| NativeError::invalid("Invalid embedded firmware offset"))?;
-        let length = rkdevtool_formats::rkaf::recover_true_size(stored, available);
+    if let Some(range) = index
+        .rkaf_range
+        .as_ref()
+        .filter(|_| index.info.format == "RKFW")
+    {
+        let offset = range.start;
+        let length = range.end - range.start;
         members.push(FirmwareEntry {
             name: "embedded-update".into(),
             path: "embedded-update.img".into(),
@@ -309,10 +288,12 @@ pub async fn extract_firmware(input: &Path, output: &Path) -> Result<Value> {
             source_length: length,
             flash_offset_sectors: None,
             flash_size_sectors: None,
+            storage_mask: None,
         });
     }
     let entries = unique_entries(members)?;
-    let metadata = partition_metadata(&mut source).await?;
+    let metadata =
+        partition_metadata(&mut source, index.rkaf_range.map(|range| range.start)).await?;
     if metadata.is_some()
         && entries
             .iter()
@@ -577,6 +558,36 @@ mod tests {
         let mut sink = FileSink::create(&dir.path().join("new.bin")).await.unwrap();
         sink.write(b"new").await.unwrap();
         sink.flush().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ssfw_extracts_complete_child_packages_without_flattening_their_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("update.img");
+        let output = dir.path().join("output");
+        let child = package(&[
+            ("download.bin", b"same-loader", false),
+            ("boot.img", b"system", false),
+        ]);
+        let mut firmware = vec![0; 2048];
+        firmware[..4].copy_from_slice(b"SSFW");
+        firmware[8] = 64;
+        firmware[16] = 2;
+        for (i, name) in ["a.img", "b.img"].iter().enumerate() {
+            let offset = firmware.len() as u64;
+            let entry = &mut firmware[64 + i * 64..128 + i * 64];
+            entry[..8].copy_from_slice(&offset.to_le_bytes());
+            entry[8..16].copy_from_slice(&(child.len() as u64).to_le_bytes());
+            entry[16] = 1 << i;
+            entry[32..37].copy_from_slice(name.as_bytes());
+            firmware.extend_from_slice(&child);
+        }
+        tokio::fs::write(&input, firmware).await.unwrap();
+        let files = extract_firmware(&input, &output).await.unwrap();
+        assert_eq!(files["files"].as_array().unwrap().len(), 2);
+        assert_eq!(tokio::fs::read(output.join("a.img")).await.unwrap(), child);
+        assert_eq!(tokio::fs::read(output.join("b.img")).await.unwrap(), child);
+        assert!(!output.join("download.bin").exists());
     }
 
     #[tokio::test]
